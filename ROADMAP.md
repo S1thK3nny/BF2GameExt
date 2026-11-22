@@ -287,6 +287,13 @@ arrays and leaving the HUD at 16, so posts past 16 work but do not show on the m
 has to check at runtime that the game is not online, so it is a hook rather than a patch. Site
 list in [docs/RE/EngineLimits.md](docs/RE/EngineLimits.md).
 
+**Only the first 5 danger regions work** - A map can place any number of `danger` regions, but
+AI flyers only steer around the first 5 in the region file, and only those 5 stop them turning to
+fight when hit. The list behind them has 5 slots and drops the rest without a warning. No stock
+map uses danger regions at all, so 5 looks like a placeholder, not a budget. The fix is a bigger
+list. Steam: list at `0x007EC178`, filled in `FlyRegionManager::CreateRegion` (`0x0052BD80`).
+Modtools and GOG not located yet.
+
 ## AI
 
 **New AI behaviours** - AI never sprint (nothing in the AI controllers or agents touches the
