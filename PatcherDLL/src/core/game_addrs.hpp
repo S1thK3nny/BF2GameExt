@@ -1781,6 +1781,48 @@ namespace modtools {
    // and soldier Update calls it once (8 callers, through the thunk 0x0040B177).
    constexpr uintptr_t damageable_update_status          = 0x004CEF40;
 
+   // ---- Acklay feature switches (entity/acklay_features.cpp) -------------------
+   //
+   // Read off BF2_modtools_NoDVD.exe by disassembly; the release sites have
+   // their modtools counterparts at these addresses, x87 where release is SSE.
+
+   // The class-bit tests `TEST BYTE [reg+0x8BC],0x20` (EntitySoldierClass::m_bIsAcklay)
+   // that follow the hero-flag test `TEST BYTE [EAX+0x36C],2`, each followed by a
+   // JNZ taken on an Acklay. Buff{Offense,Defense,Health} @0x0052A5A0/600/660,
+   // DebuffDamage @0x005315A0, UpdateBuffTimers in EntitySoldier::Update's buff
+   // block: EAX = mClass. The roll in UpdateIndirect (0x0053B920): EDX = mClass
+   // from [ESI+0x218].
+   constexpr uintptr_t acklay_gate_buff_offense  = 0x0052A5AF;
+   constexpr uintptr_t acklay_gate_buff_defense  = 0x0052A60F;
+   constexpr uintptr_t acklay_gate_buff_health   = 0x0052A66F;
+   constexpr uintptr_t acklay_gate_debuff_damage = 0x005315AF;
+   constexpr uintptr_t acklay_gate_buff_timers   = 0x00544E1E;
+   constexpr uintptr_t acklay_gate_roll          = 0x0053BBED;
+   // ApplyPush (0x00545540): `MOV EAX,[EDI+0x460] / TEST EAX,EAX` (mAcklayData,
+   // EDI the soldier) / JNZ to the return. EAX is reloaded before any later read.
+   constexpr uintptr_t acklay_gate_push          = 0x00545546;
+   // EntitySoldier::Update (0x00545B20, `this` = Controllable sub-object in EBX),
+   // Acklay branch: `TEST BYTE [EBX+0x7A4],2` (grounded) / JZ past the terrain tilt.
+   constexpr uintptr_t acklay_gate_tilt          = 0x00545E55;
+   // EntitySoldier::RecalculateAABB(), thiscall on the CollisionObject sub-object
+   // (soldier+0xC), called through the thunk 0x0040BE60. mAcklayData at +0x454.
+   constexpr uintptr_t soldier_recalculate_aabb  = 0x0052BAB0;
+   // EntitySoldier::UpdateAcklayFoleyFX(const RedPose&, const PblMatrix&): thiscall
+   // on the soldier, RET 8, x87. Its one caller is EntitySoldier::Render at the
+   // CALL below (to the thunk 0x0040C310). Found through the stock bone table
+   // (bone_l_finger1..3, bone_r_finger1..3) at 0x00A40770.
+   constexpr uintptr_t acklay_foley_fx           = 0x0052DDB0;
+   constexpr uintptr_t acklay_foley_fx_call      = 0x00536F73;
+   // AcklayData::AcklayData: builds its two 0x14-byte GameSounds with
+   // GameSound::GameSound(true) at +0x14, then SetID("acklaystepleft") at +0x96.
+   constexpr uintptr_t acklay_data_ctor          = 0x005338F0;
+   // AttackPatterns::DoMelee (0x005C0BA0), Acklay branch: `MOV ECX,[EAX+0x460] /
+   // TEST ECX,ECX / JZ` (mAcklayData), then the stop test in x87: `FLD ST0 /
+   // FMUL ST1 / FMUL [2.25]` at the site, compared with the squared distance.
+   // EDI holds GetMe()->GetGameObject() there.
+   constexpr uintptr_t acklay_melee_branch       = 0x005C0C25;
+   constexpr uintptr_t acklay_melee_site         = 0x005C0C93;
+
 } // namespace modtools
 
 // =============================================================================

@@ -86,15 +86,28 @@
 //
 // No INI key: the ODF properties are the switch.
 //
+// Modtools. The same sites, read off BF2_modtools_NoDVD.exe, with its debug
+// layout (mClass +0x458, mAcklayData +0x460, the class bit at +0x8BC, 0x14-byte
+// GameSounds) and its own code shapes:
+// - the roll, push and tilt tests read EDX, EDI and EBX, so they have their
+//   own shims; the push test is `MOV EAX,[EDI+0x460] / TEST EAX,EAX`, 8 bytes;
+// - the melee stop is x87: `FLD ST0 / FMUL ST1 / FMUL [2.25]` becomes a call
+//   that leaves the stop distance squared on top of the radius;
+// - UpdateAcklayFoleyFX reads the 2.5 five times, and its sound pick is spread
+//   over unrelated instructions, so the CALL to GameSound::Play after it is
+//   taken instead and ECX set there. Configured sounds are built with
+//   GameSound(false), which keeps them out of the engine's global sound list.
+// - calls go through incremental-link thunks, which the checks follow.
+//
 //                                         modtools    Steam       GOG
-//   EntitySoldier::RecalculateAABB        -           0x004E1210  0x004E1210
-//   EntitySoldier::UpdateAcklayFoleyFX    -           0x004E8540  0x004E8540
-//   AttackPatterns::DoMelee               -           0x00660AC0  0x00661B60
+//   EntitySoldier::RecalculateAABB        0x0052BAB0  0x004E1210  0x004E1210
+//   EntitySoldier::UpdateAcklayFoleyFX    0x0052DDB0  0x004E8540  0x004E8540
+//   AttackPatterns::DoMelee               0x005C0BA0  0x00660AC0  0x00661B60
 //   (gate and melee sites: see game_addrs.hpp)
 //
 // GOG is assumed at Steam's addresses for the soldier code and at Steam + 0x10A0
 // for DoMelee, the shifts of the code around them; every site is byte-checked
-// and skipped if it differs. Modtools is not mapped.
+// and skipped if it differs.
 // =============================================================================
 
 void acklay_features_install(uintptr_t exe_base);

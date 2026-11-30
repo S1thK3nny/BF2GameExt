@@ -2,7 +2,7 @@
 
 `IsAcklay = 1` is the stock switch for a creature: a unit whose body is its own model rather than the human soldier's capsules. Along with that body it brings a set of fixed behaviours built for the Geonosis Acklay. BF2GameExt adds soldier ODF properties that turn those behaviours off one at a time and replace the Acklay's fixed numbers, so a new creature can use its own size, feet and sounds.
 
-Every property on this page applies only to a class with `IsAcklay = 1` and is inherited through `ClassParent`. Steam and GOG only for now. Without the extension (or on Modtools) they are ignored and the unit behaves as a stock `IsAcklay` unit.
+Every property on this page applies only to a class with `IsAcklay = 1` and is inherited through `ClassParent`. Without the extension they are ignored and the unit behaves as a stock `IsAcklay` unit.
 
 ## Properties
 

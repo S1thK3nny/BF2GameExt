@@ -21,20 +21,40 @@
 namespace {
 
 // ---------------------------------------------------------------------------
-// Layout (release: Steam and GOG). Read off the sites this file patches.
+// Layout, per build. Read off the sites this file patches.
 // ---------------------------------------------------------------------------
 
-// EntitySoldier, from its base (the `this` of BuffOffense, ApplyPush and
-// UpdateAcklayFoleyFX).
-constexpr uint32_t kSoldier_Class      = 0x440;   // EntitySoldierClass* mClass
-constexpr uint32_t kSoldier_AcklayData = 0x448;   // AcklayData* mAcklayData
+struct Layout {
+   // EntitySoldier, from its base (the `this` of BuffOffense, ApplyPush and
+   // UpdateAcklayFoleyFX).
+   uint32_t soldierClass;        // EntitySoldierClass* mClass
+   uint32_t soldierAcklayData;   // AcklayData* mAcklayData
+   // The Controllable sub-object (soldier+0x240 on every build), the `this` of Update.
+   uint32_t ctlClass;
+   uint32_t ctlFlags;            // byte, bit 1 = grounded
+   // EntitySoldierClass::m_bIsAcklay; the hero flag is the bit tested just before it.
+   uint32_t classAcklayByte;
+   // GameSound: release keeps an id and a flag (8 bytes); the debug build adds a
+   // name pointer and a list node in front (0x14 bytes, id at +0xC).
+   uint32_t gameSoundSize;
+};
 
-// The Controllable sub-object (soldier+0x240), the `this` of Update.
-constexpr uint32_t kCtl_Class    = 0x200;
-constexpr uint32_t kCtl_Flags    = 0x794;         // soldier+0x9D4, as UpdateAcklayFoleyFX reads it
-constexpr uint8_t  kFlagGrounded = 0x02;
+// Steam and GOG.
+constexpr Layout kLayoutRelease = {0x440, 0x448, 0x200, 0x794, 0x6C8, 8};
+// Modtools (BF2_modtools_NoDVD.exe): mClass/mAcklayData from the AcklayData
+// allocation in the soldier ctor (0x00534856), the grounded byte from Update's
+// tilt test (0x00545E55), the class bit from SetProperty's IsAcklay case
+// (0x005418D4), the GameSound size from AcklayData::AcklayData's sound loop.
+constexpr Layout kLayoutModtools = {0x458, 0x460, 0x218, 0x7A4, 0x8BC, 0x14};
+
+const Layout* L = &kLayoutRelease;
+
+constexpr uint8_t kFlagGrounded     = 0x02;
+constexpr uint8_t kClass_AcklayMask = 0x20;
 
 // The CollisionObject sub-object (soldier+0xC), the `this` of RecalculateAABB.
+// The same on every build; only the class and AcklayData offsets move.
+constexpr uint32_t kCo_Base       = 0x0C;
 constexpr uint32_t kCo_StackPtr   = 0x04;   // TreeGridStack* mStackPtr
 constexpr uint32_t kCo_StackIdx   = 0x08;   // int mStackIdx
 constexpr uint32_t kCo_Center     = 0x0C;   // PblSphere mCollisionSphere xyz
@@ -42,17 +62,11 @@ constexpr uint32_t kCo_Radius     = 0x18;   // PblSphere mCollisionSphere.w
 constexpr uint32_t kCo_Radius2d   = 0x1C;   // float m2dRadius
 constexpr uint32_t kCo_Aabb       = 0x54;   // PblBox: min xyz, then max xyz at +0x60
 constexpr uint32_t kCo_Matrix     = 0xE4;   // PblMatrix mMatrix; translation row at +0x114
-constexpr uint32_t kCo_Class      = kSoldier_Class - 0x0C;
-constexpr uint32_t kCo_AcklayData = kSoldier_AcklayData - 0x0C;
 
 // TreeGridStack::mSphere[], 16 bytes a sphere from +0x40: centre at
 // +0x40 + i * 0x10, radius at +0x4C + i * 0x10 (RecalculateAABB, Steam 0x004E1231).
 constexpr uint32_t kStack_Spheres = 0x40;
 constexpr uint32_t kStack_Stride  = 0x10;
-
-// EntitySoldierClass::m_bIsAcklay; the hero flag is the bit tested just before it.
-constexpr uint32_t kClass_AcklayByte = 0x6C8;
-constexpr uint8_t  kClass_AcklayMask = 0x20;
 
 constexpr float kStockRadius = 3.0f;
 constexpr int   kMaxFeet     = 6;   // UpdateAcklayFoleyFX's six-bone loop
@@ -80,14 +94,12 @@ enum : uint8_t {
    kOffFootsteps = 1u << 4,
 };
 
-// GameSound: an id and a flag (GameSound::SetID writes [this] and [this+4]);
-// the stock pair in AcklayData is built with an 8-byte stride.
+// Storage for one GameSound of either build (Layout::gameSoundSize bytes used):
+// release keeps an id and a flag (SetID writes [this] and [this+4]); the debug
+// build is 0x14 bytes. Only ever touched through the game's own ctor and SetID.
 struct GameSound {
-   uint32_t id;
-   uint8_t  flag;
-   uint8_t  pad[3];
+   alignas(4) uint8_t bytes[0x14];
 };
-static_assert(sizeof(GameSound) == 8, "GameSound is 8 bytes");
 
 struct Cfg {
    uint8_t  off = 0;
@@ -248,11 +260,13 @@ bool is_off(const void* cls, uint8_t bit)
 // Gates: each replaces a stock TEST/CMP whose Jcc reads ZF
 // ---------------------------------------------------------------------------
 
+// Which register each gate's shim hands over differs by build; what it points to
+// does not.
 enum : int {
-   kGateBuff = 0,   // EAX = class
-   kGateRoll = 1,   // EAX = class
-   kGatePush = 2,   // ESI = soldier
-   kGateTilt = 3,   // EDI = Controllable sub-object
+   kGateBuff = 0,   // the class (EAX)
+   kGateRoll = 1,   // the class (release EAX, modtools EDX)
+   kGatePush = 2,   // the soldier (release ESI, modtools EDI)
+   kGateTilt = 3,   // the Controllable sub-object (release EDI, modtools EBX)
 };
 
 // Nonzero where the stock test would have found an Acklay feature active.
@@ -262,14 +276,14 @@ int __cdecl gate_eval(int which, const uint8_t* p)
    switch (which) {
    case kGateBuff:
    case kGateRoll:
-      if (!(at<uint8_t>(p, kClass_AcklayByte) & kClass_AcklayMask)) return 0;
+      if (!(at<uint8_t>(p, L->classAcklayByte) & kClass_AcklayMask)) return 0;
       return !is_off(p, which == kGateBuff ? kOffBuff : kOffRoll);
    case kGatePush:
-      if (!at<void*>(p, kSoldier_AcklayData)) return 0;
-      return !is_off(at<void*>(p, kSoldier_Class), kOffPush);
+      if (!at<void*>(p, L->soldierAcklayData)) return 0;
+      return !is_off(at<void*>(p, L->soldierClass), kOffPush);
    case kGateTilt:
-      if (!(at<uint8_t>(p, kCtl_Flags) & kFlagGrounded)) return 0;
-      return !is_off(at<void*>(p, kCtl_Class), kOffTilt);
+      if (!(at<uint8_t>(p, L->ctlFlags) & kFlagGrounded)) return 0;
+      return !is_off(at<void*>(p, L->ctlClass), kOffTilt);
    default:
       return 0;
    }
@@ -345,6 +359,32 @@ __declspec(naked) void shim_tilt()
    }
 }
 
+// Modtools: the same gates on other registers.
+__declspec(naked) void shim_roll_mt()
+{
+   __asm {
+      push edx
+      push 1   // kGateRoll
+      jmp  gate_common
+   }
+}
+__declspec(naked) void shim_push_mt()
+{
+   __asm {
+      push edi
+      push 2   // kGatePush
+      jmp  gate_common
+   }
+}
+__declspec(naked) void shim_tilt_mt()
+{
+   __asm {
+      push ebx
+      push 3   // kGateTilt
+      jmp  gate_common
+   }
+}
+
 // ---------------------------------------------------------------------------
 // Check sphere: EntitySoldier::RecalculateAABB
 // ---------------------------------------------------------------------------
@@ -355,8 +395,8 @@ RecalculateFn s_recalculate = nullptr;
 void __fastcall hooked_RecalculateAABB(uint8_t* co, void* edx)
 {
    s_recalculate(co, edx);
-   if (!at<void*>(co, kCo_AcklayData)) return;
-   const Cfg* c = find_cfg(at<void*>(co, kCo_Class));
+   if (!at<void*>(co, L->soldierAcklayData - kCo_Base)) return;
+   const Cfg* c = find_cfg(at<void*>(co, L->soldierClass - kCo_Base));
    if (!c || (!c->hasRadius && !c->hasOffset)) return;
 
    // The stock Acklay branch put the centre at the translation and the radius
@@ -405,8 +445,49 @@ float __cdecl melee_stop_sq(void* gameObject, float radius)
    const auto get_entity = (*static_cast<GetEntityFn* const*>(gameObject))[kVt_GetEntity / 4];
    uint8_t* soldier = get_entity(gameObject, nullptr);
    if (!soldier) return stock;
-   const Cfg* c = find_cfg(at<void*>(soldier, kSoldier_Class));
+   const Cfg* c = find_cfg(at<void*>(soldier, L->soldierClass));
    return c && c->hasStop ? c->stopSq : stock;
+}
+
+// Modtools, x87: called in place of `FLD ST0 / FMUL ST1 / FMUL [2.25]`, which
+// leaves radius * radius * 2.25 on top of the radius. The FPU comes in holding
+// only the radius (DoMelee stored the squared distance just before) and must
+// leave with the stop distance squared on top of it. The radius is popped
+// around the call so C code sees an empty x87 stack. EDI is the game object.
+__declspec(naked) void shim_melee_mt()
+{
+   __asm {
+      pushad
+      sub    esp, 0x80
+      movups [esp + 0x00], xmm0
+      movups [esp + 0x10], xmm1
+      movups [esp + 0x20], xmm2
+      movups [esp + 0x30], xmm3
+      movups [esp + 0x40], xmm4
+      movups [esp + 0x50], xmm5
+      movups [esp + 0x60], xmm6
+      movups [esp + 0x70], xmm7
+      sub    esp, 4
+      fstp   dword ptr [esp]          // the radius, off the FPU
+      push   dword ptr [esp]          // radius
+      push   edi                      // GetMe()->GetGameObject()
+      call   melee_stop_sq            // ST0 = stop distance squared
+      add    esp, 8
+      fld    dword ptr [esp]          // ST0 = radius, ST1 = stop
+      fxch   st(1)                    // ST0 = stop, ST1 = radius
+      add    esp, 4
+      movups xmm0, [esp + 0x00]
+      movups xmm1, [esp + 0x10]
+      movups xmm2, [esp + 0x20]
+      movups xmm3, [esp + 0x30]
+      movups xmm4, [esp + 0x40]
+      movups xmm5, [esp + 0x50]
+      movups xmm6, [esp + 0x60]
+      movups xmm7, [esp + 0x70]
+      add    esp, 0x80
+      popad
+      ret
+   }
 }
 
 // Called in place of `MOVSS XMM1,[EBP-0x10] / MULSS XMM1,[2.25]`; the second
@@ -481,6 +562,16 @@ PoseFindFn s_poseFind = nullptr;
 using SetIdFn = void(__fastcall*)(GameSound* self, void* edx, const char* name, int a, int b);
 SetIdFn s_setId = nullptr;
 
+// Modtools only: GameSound::GameSound(bool link), thiscall, RET 4. With false it
+// fills the 0x14 bytes without joining the engine's global sound list, which
+// this file's sounds stay out of: they live in s_cfg and can be freed.
+using GameSoundCtorFn = GameSound*(__fastcall*)(GameSound* self, void* edx, int link);
+GameSoundCtorFn s_gsCtor = nullptr;
+
+// Modtools only: the GameSound::Play the foley loop calls, reached through
+// shim_play_mt (below) once ECX holds this file's pick.
+void* s_play = nullptr;
+
 void set_count(int n)
 {
    if (n == s_count) return;
@@ -503,7 +594,7 @@ void use_stock()
 
 void __fastcall hooked_foley(uint8_t* self, void* edx, const void* pose, const void* world)
 {
-   const Cfg* c = find_cfg(at<void*>(self, kSoldier_Class));
+   const Cfg* c = find_cfg(at<void*>(self, L->soldierClass));
    if (c && (c->off & kOffFootsteps)) return;
    if (!c || !c->custom_footsteps() || !pose) {
       use_stock();
@@ -537,17 +628,18 @@ void __fastcall hooked_foley(uint8_t* self, void* edx, const void* pose, const v
 // The sound for foot i, in place of `&mAcklayData->mFootSound[i & 1]`.
 GameSound* __cdecl pick_sound(uint8_t* soldier, int i)
 {
-   uint8_t* stock = at<uint8_t*>(soldier, kSoldier_AcklayData);
+   uint8_t* stock = at<uint8_t*>(soldier, L->soldierAcklayData);
    const int slot = (i >= 0 && i < kMaxFeet) ? s_slot[i] : i;
    if (s_cur && slot >= 0 && slot < kMaxFeet && s_cur->hasSound[slot]) {
       Cfg* c = const_cast<Cfg*>(s_cur);
       if (!c->built[slot]) {
+         if (s_gsCtor) s_gsCtor(&c->gs[slot], nullptr, 0);
          s_setId(&c->gs[slot], nullptr, c->sound[slot], 0, 0);
          c->built[slot] = true;
       }
       return &c->gs[slot];
    }
-   return reinterpret_cast<GameSound*>(stock + (slot & 1) * sizeof(GameSound));
+   return reinterpret_cast<GameSound*>(stock + (slot & 1) * L->gameSoundSize);
 }
 
 // Replaces `MOV EAX,[EDI+0x448] / MOV ECX,ESI / AND ECX,1 / LEA ECX,[EAX+ECX*8]`
@@ -562,6 +654,26 @@ __declspec(naked) void shim_pick_sound()
       add  esp, 8
       mov  ecx, eax
       ret
+   }
+}
+
+// Modtools: the pick there is spread over unrelated instructions, so the CALL to
+// GameSound::Play is taken instead. Entered with Play's arguments pushed, EBX
+// the soldier and ESI the foot, and the FPU empty; ECX becomes the sound and
+// Play runs with the foley loop's own return address.
+__declspec(naked) void shim_play_mt()
+{
+   __asm {
+      push eax
+      push edx
+      push esi
+      push ebx
+      call pick_sound
+      add  esp, 8
+      mov  ecx, eax
+      pop  edx
+      pop  eax
+      jmp  dword ptr [s_play]
    }
 }
 
@@ -588,6 +700,19 @@ const uint8_t* call_target(const uint8_t* call)
    int32_t rel;
    std::memcpy(&rel, call + 1, 4);
    return call + 5 + rel;
+}
+
+// Modtools is linked incrementally: most calls land on a `JMP rel32` thunk.
+// Follows those to the function body; release code returns unchanged.
+const uint8_t* follow_thunks(const uint8_t* p)
+{
+   for (int i = 0; i < 4 && *p == 0xE9; ++i) p = call_target(p);
+   return p;
+}
+
+bool is_modtools()
+{
+   return g_build == GameBuild::Modtools;
 }
 
 // Every byte this file changes, for uninstall.
@@ -625,34 +750,61 @@ void patch_disp(uint8_t* p, const void* target)
 
 int install_gates(uintptr_t base, const GameAddrs* a)
 {
-   static const char kClassTest[] = "\xF6\x80\xC8\x06\x00\x00\x20\x75";   // TEST [EAX+0x6C8],0x20 / JNZ
    struct Site {
       uintptr_t   va;
       const char* what;
-      const char* bytes;
+      const char* bytes;   // the stock test and its Jcc opcode
       const char* mask;
       void      (*shim)();
-   };
-   const Site sites[] = {
-      {a->acklay_gate_buff_offense, "BuffOffense", kClassTest, "xxxxxxxx", shim_buff},
-      {a->acklay_gate_buff_defense, "BuffDefense", kClassTest, "xxxxxxxx", shim_buff},
-      {a->acklay_gate_buff_health, "BuffHealth", kClassTest, "xxxxxxxx", shim_buff},
-      {a->acklay_gate_debuff_damage, "DebuffDamage", kClassTest, "xxxxxxxx", shim_buff},
-      {a->acklay_gate_buff_timers, "UpdateBuffTimers", kClassTest, "xxxxxxxx", shim_buff},
-      {a->acklay_gate_roll, "UpdateIndirect roll", kClassTest, "xxxxxxxx", shim_roll},
-      // CMP [ESI+0x448],0 / JNZ rel32
-      {a->acklay_gate_push, "ApplyPush", "\x83\xBE\x48\x04\x00\x00\x00\x0F\x85", "xxxxxxxxx", shim_push},
-      // TEST BYTE [EDI+0x794],2 / JZ rel32
-      {a->acklay_gate_tilt, "Update terrain tilt", "\xF6\x87\x94\x07\x00\x00\x02\x0F\x84", "xxxxxxxxx",
-       shim_tilt},
+      size_t      len;     // bytes of the test the CALL replaces
    };
    int done = 0;
-   for (const Site& s : sites) {
-      if (!s.va) continue;
-      uint8_t* p = static_cast<uint8_t*>(resolve(base, s.va));
-      if (!guard(p, s.va, s.what, s.bytes, s.mask)) continue;
-      patch_call(p, s.shim, 7);
-      ++done;
+   auto patch = [&](const Site* sites, size_t n) {
+      for (size_t i = 0; i < n; ++i) {
+         const Site& s = sites[i];
+         if (!s.va) continue;
+         uint8_t* p = static_cast<uint8_t*>(resolve(base, s.va));
+         if (!guard(p, s.va, s.what, s.bytes, s.mask)) continue;
+         patch_call(p, s.shim, s.len);
+         ++done;
+      }
+   };
+
+   if (is_modtools()) {
+      static const char kClassTest[] = "\xF6\x80\xBC\x08\x00\x00\x20\x75";   // TEST [EAX+0x8BC],0x20 / JNZ
+      const Site sites[] = {
+         {a->acklay_gate_buff_offense, "BuffOffense", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_buff_defense, "BuffDefense", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_buff_health, "BuffHealth", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_debuff_damage, "DebuffDamage", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_buff_timers, "UpdateBuffTimers", kClassTest, "xxxxxxxx", shim_buff, 7},
+         // TEST [EDX+0x8BC],0x20 / JNZ
+         {a->acklay_gate_roll, "UpdateIndirect roll", "\xF6\x82\xBC\x08\x00\x00\x20\x75", "xxxxxxxx",
+          shim_roll_mt, 7},
+         // MOV EAX,[EDI+0x460] / TEST EAX,EAX / JNZ rel32 (EAX is dead after it)
+         {a->acklay_gate_push, "ApplyPush", "\x8B\x87\x60\x04\x00\x00\x85\xC0\x0F\x85", "xxxxxxxxxx",
+          shim_push_mt, 8},
+         // TEST BYTE [EBX+0x7A4],2 / JZ rel32
+         {a->acklay_gate_tilt, "Update terrain tilt", "\xF6\x83\xA4\x07\x00\x00\x02\x0F\x84", "xxxxxxxxx",
+          shim_tilt_mt, 7},
+      };
+      patch(sites, sizeof(sites) / sizeof(sites[0]));
+   } else {
+      static const char kClassTest[] = "\xF6\x80\xC8\x06\x00\x00\x20\x75";   // TEST [EAX+0x6C8],0x20 / JNZ
+      const Site sites[] = {
+         {a->acklay_gate_buff_offense, "BuffOffense", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_buff_defense, "BuffDefense", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_buff_health, "BuffHealth", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_debuff_damage, "DebuffDamage", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_buff_timers, "UpdateBuffTimers", kClassTest, "xxxxxxxx", shim_buff, 7},
+         {a->acklay_gate_roll, "UpdateIndirect roll", kClassTest, "xxxxxxxx", shim_roll, 7},
+         // CMP [ESI+0x448],0 / JNZ rel32
+         {a->acklay_gate_push, "ApplyPush", "\x83\xBE\x48\x04\x00\x00\x00\x0F\x85", "xxxxxxxxx", shim_push, 7},
+         // TEST BYTE [EDI+0x794],2 / JZ rel32
+         {a->acklay_gate_tilt, "Update terrain tilt", "\xF6\x87\x94\x07\x00\x00\x02\x0F\x84", "xxxxxxxxx",
+          shim_tilt, 7},
+      };
+      patch(sites, sizeof(sites) / sizeof(sites[0]));
    }
    return done;
 }
@@ -660,13 +812,20 @@ int install_gates(uintptr_t base, const GameAddrs* a)
 bool install_bounds(uintptr_t base, const GameAddrs* a)
 {
    if (!a->soldier_recalculate_aabb) return false;
-   // PUSH EBP / MOV EBP,ESP / SUB ESP,0x18 / PUSH ESI / MOV ESI,ECX / PUSH EDI /
-   // CMP [ESI+0x43C],0: the last is the mAcklayData test, which also pins the
-   // sub-object layout the offsets above assume.
+   // The prologue up to the mAcklayData test, which also pins the sub-object
+   // layout the offsets above assume. Release: PUSH EBP / MOV EBP,ESP /
+   // SUB ESP,0x18 / PUSH ESI / MOV ESI,ECX / PUSH EDI / CMP [ESI+0x43C],0.
+   // Modtools: SUB ESP,0x24 / PUSH ESI / MOV ESI,ECX / MOV EAX,[ESI+0x454] /
+   // TEST EAX,EAX / JZ rel32.
    const auto* code = static_cast<const uint8_t*>(resolve(base, a->soldier_recalculate_aabb));
-   if (!guard(code, a->soldier_recalculate_aabb, "RecalculateAABB",
-              "\x55\x8B\xEC\x83\xEC\x18\x56\x8B\xF1\x57\x83\xBE\x3C\x04\x00\x00\x00", "xxxxxxxxxxxxxxxxx"))
-      return false;
+   const bool ok = is_modtools()
+                      ? guard(code, a->soldier_recalculate_aabb, "RecalculateAABB",
+                              "\x83\xEC\x24\x56\x8B\xF1\x8B\x86\x54\x04\x00\x00\x85\xC0\x0F\x84",
+                              "xxxxxxxxxxxxxxxx")
+                      : guard(code, a->soldier_recalculate_aabb, "RecalculateAABB",
+                              "\x55\x8B\xEC\x83\xEC\x18\x56\x8B\xF1\x57\x83\xBE\x3C\x04\x00\x00\x00",
+                              "xxxxxxxxxxxxxxxxx");
+   if (!ok) return false;
 
    s_recalculate = reinterpret_cast<RecalculateFn>(resolve(base, a->soldier_recalculate_aabb));
    DetourTransactionBegin();
@@ -681,17 +840,79 @@ bool install_bounds(uintptr_t base, const GameAddrs* a)
    return true;
 }
 
-// Offsets into UpdateAcklayFoleyFX (Steam 0x004E8540).
-constexpr uint32_t kFoley_BoneTable  = 0x40;    // PUSH [ESI+table]
-constexpr uint32_t kFoley_PoseFind   = 0x4C;    // CALL pose lookup
-constexpr uint32_t kFoley_LookupCnt  = 0x5B;    // CMP ESI,0x18
-constexpr uint32_t kFoley_Height1    = 0xB9;    // SUBSS XMM0,[2.5]   elevation
-constexpr uint32_t kFoley_Height2    = 0x15B;   // MOVSS XMM3,[2.5]   water test point
-constexpr uint32_t kFoley_Height3    = 0x222;   // SUBSS XMM0,[2.5]   water depth
-constexpr uint32_t kFoley_Lift       = 0x283;   // COMISS XMM0,[0.1]
-constexpr uint32_t kFoley_PickSound  = 0x2F8;   // MOV EAX,[EDI+0x448] ... LEA ECX,[EAX+ECX*8]
-constexpr uint32_t kFoley_FootCnt    = 0x3C9;   // CMP ESI,6
-constexpr uint32_t kCtor_SetIdCall   = 0xC8;    // AcklayData::AcklayData: CALL GameSound::SetID
+// UpdateAcklayFoleyFX, per build: each operand this file redirects, as an
+// offset to the instruction plus where in it the operand sits.
+struct Operand {
+   uint32_t    off;
+   uint8_t     at;      // operand (disp32 or imm8) offset within the instruction
+   const char* bytes;   // the instruction's opcode bytes, checked
+   const char* mask;
+};
+struct FoleyMap {
+   const char*    prologue;
+   const char*    prologueMask;
+   Operand        boneTable;     // the stock bone table's address
+   Operand        poseFind;      // CALL pose lookup
+   Operand        lookupCount;   // CMP ESI,0x18
+   const Operand* heights;       // every read of the 2.5 foot height
+   int            numHeights;
+   Operand        lift;          // the 0.1 lift threshold
+   Operand        footCount;     // CMP ESI,6
+   // Release: the 14-byte pick, replaced. Modtools: the pick is spread over
+   // unrelated instructions, so the CALL to Play after it is taken instead.
+   Operand        pick;
+   bool           pickIsPlayCall;
+   // AcklayData::AcklayData: its prologue, CALL GameSound::SetID and (modtools)
+   // CALL GameSound::GameSound.
+   const char*    ctorPrologue;
+   const char*    ctorPrologueMask;
+   uint32_t       ctorSetId;
+   uint32_t       ctorGsCtor;    // 0 = none
+};
+
+// Steam 0x004E8540 (GOG the same).
+const Operand kReleaseHeights[] = {
+   {0xB9, 4, "\xF3\x0F\x5C\x05", "xxxx"},    // SUBSS XMM0,[2.5]   elevation
+   {0x15B, 4, "\xF3\x0F\x10\x1D", "xxxx"},   // MOVSS XMM3,[2.5]   water test point
+   {0x222, 4, "\xF3\x0F\x5C\x05", "xxxx"},   // SUBSS XMM0,[2.5]   water depth
+};
+const FoleyMap kFoleyRelease = {
+   "\x55\x8B\xEC\x83\xE4\xF0\x81\xEC\xF8\x00\x00\x00\x56\x57\x8B\xF9", "xxxxxxxxxxxxxxxx",
+   {0x40, 2, "\xFF\xB6", "xx"},              // PUSH [ESI+table]
+   {0x4C, 1, "\xE8", "x"},
+   {0x5B, 2, "\x83\xFE\x18", "xxx"},
+   kReleaseHeights, 3,
+   {0x283, 3, "\x0F\x2F\x05", "xxx"},        // COMISS XMM0,[0.1]
+   {0x3C9, 2, "\x83\xFE\x06", "xxx"},
+   // MOV EAX,[EDI+0x448] / MOV ECX,ESI / AND ECX,1 / LEA ECX,[EAX+ECX*8]
+   {0x2F8, 0, "\x8B\x87\x48\x04\x00\x00\x8B\xCE\x83\xE1\x01\x8D\x0C\xC8", "xxxxxxxxxxxxxx"},
+   false,
+   "\x55\x8B\xEC\x6A\xFF\x68", "xxxxxx", 0xC8, 0,
+};
+
+// Modtools 0x0052DDB0, x87. Its water test point scales a vector by 2.5 one
+// component at a time, so the height is read five times.
+const Operand kModtoolsHeights[] = {
+   {0xB8, 2, "\xD8\x25", "xx"},    // FSUB [2.5]   elevation
+   {0x1A4, 2, "\xD8\x0D", "xx"},   // FMUL [2.5]   water test point x
+   {0x1CA, 2, "\xD8\x0D", "xx"},   //              y
+   {0x1E0, 2, "\xD8\x0D", "xx"},   //              z
+   {0x26A, 2, "\xD8\x25", "xx"},   // FSUB [2.5]   water depth
+};
+const FoleyMap kFoleyModtools = {
+   "\x55\x8B\xEC\x83\xE4\xF0\x81\xEC\x74\x01\x00\x00\x53\x8B\xD9", "xxxxxxxxxxxxxxx",
+   {0x40, 2, "\x8B\x86", "xx"},              // MOV EAX,[ESI+table]
+   {0x4D, 1, "\xE8", "x"},
+   {0x5F, 2, "\x83\xFE\x18", "xxx"},
+   kModtoolsHeights, 5,
+   {0x2C0, 2, "\xD8\x1D", "xx"},             // FCOMP [0.1]
+   {0x431, 2, "\x83\xFE\x06", "xxx"},
+   // MOV ECX,[EBX+0x460] ... LEA ECX,[ECX+EAX*4] / CALL GameSound::Play; the
+   // first and last of the pick are checked with the CALL.
+   {0x362, 0, "\xE8", "x"},
+   true,
+   "\x53\x56\x8B\xF1\x57", "xxxxx", 0x96, 0x14,
+};
 
 bool install_footsteps(uintptr_t base, const GameAddrs* a)
 {
@@ -700,67 +921,68 @@ bool install_footsteps(uintptr_t base, const GameAddrs* a)
    uint8_t* call = static_cast<uint8_t*>(resolve(base, a->acklay_foley_fx_call));
    uint8_t* ctor = static_cast<uint8_t*>(resolve(base, a->acklay_data_ctor));
    const uintptr_t va = a->acklay_foley_fx;
+   const FoleyMap& f  = is_modtools() ? kFoleyModtools : kFoleyRelease;
 
-   struct Check {
-      uint32_t    off;
-      const char* bytes;
-      const char* mask;
+   auto check = [&](const Operand& o) {
+      return guard(fn + o.off, va + o.off, "UpdateAcklayFoleyFX", o.bytes, o.mask);
    };
-   const Check checks[] = {
-      {0, "\x55\x8B\xEC\x83\xE4\xF0\x81\xEC\xF8\x00\x00\x00\x56\x57\x8B\xF9", "xxxxxxxxxxxxxxxx"},
-      {kFoley_BoneTable, "\xFF\xB6", "xx"},
-      {kFoley_PoseFind, "\xE8", "x"},
-      {kFoley_LookupCnt, "\x83\xFE\x18", "xxx"},
-      {kFoley_Height1, "\xF3\x0F\x5C\x05", "xxxx"},
-      {kFoley_Height2, "\xF3\x0F\x10\x1D", "xxxx"},
-      {kFoley_Height3, "\xF3\x0F\x5C\x05", "xxxx"},
-      {kFoley_Lift, "\x0F\x2F\x05", "xxx"},
-      {kFoley_PickSound, "\x8B\x87\x48\x04\x00\x00\x8B\xCE\x83\xE1\x01\x8D\x0C\xC8", "xxxxxxxxxxxxxx"},
-      {kFoley_FootCnt, "\x83\xFE\x06", "xxx"},
-   };
-   for (const Check& k : checks)
-      if (!guard(fn + k.off, va + k.off, "UpdateAcklayFoleyFX", k.bytes, k.mask)) return false;
-   // The three 2.5 reads must name one constant, or they are not what this file thinks.
-   uint32_t h1, h2, h3;
-   std::memcpy(&h1, fn + kFoley_Height1 + 4, 4);
-   std::memcpy(&h2, fn + kFoley_Height2 + 4, 4);
-   std::memcpy(&h3, fn + kFoley_Height3 + 4, 4);
-   if (h1 != h2 || h1 != h3) {
-      install_log("[AcklayFeatures] skipped footsteps: UpdateAcklayFoleyFX height reads differ");
+   if (!guard(fn, va, "UpdateAcklayFoleyFX", f.prologue, f.prologueMask) || !check(f.boneTable) ||
+       !check(f.poseFind) || !check(f.lookupCount) || !check(f.lift) || !check(f.footCount) || !check(f.pick))
       return false;
+   for (int i = 0; i < f.numHeights; ++i)
+      if (!check(f.heights[i])) return false;
+   if (f.pickIsPlayCall &&
+       (!guard(fn + 0x342, va + 0x342, "UpdateAcklayFoleyFX pick", "\x8B\x8B\x60\x04\x00\x00", "xxxxxx") ||
+        !guard(fn + 0x35F, va + 0x35F, "UpdateAcklayFoleyFX pick", "\x8D\x0C\x81", "xxx")))
+      return false;
+   // Every 2.5 read must name one constant, or they are not what this file thinks.
+   uint32_t h0;
+   std::memcpy(&h0, fn + f.heights[0].off + f.heights[0].at, 4);
+   for (int i = 1; i < f.numHeights; ++i) {
+      uint32_t h;
+      std::memcpy(&h, fn + f.heights[i].off + f.heights[i].at, 4);
+      if (h != h0) {
+         install_log("[AcklayFeatures] skipped footsteps: UpdateAcklayFoleyFX height reads differ");
+         return false;
+      }
    }
    if (!guard(call, a->acklay_foley_fx_call, "UpdateAcklayFoleyFX call", "\xE8", "x") ||
-       call_target(call) != fn) {
+       follow_thunks(call_target(call)) != fn) {
       install_log("[AcklayFeatures] skipped footsteps: 0x%08X does not call UpdateAcklayFoleyFX",
                   (unsigned)a->acklay_foley_fx_call);
       return false;
    }
-   if (!guard(ctor, a->acklay_data_ctor, "AcklayData ctor", "\x55\x8B\xEC\x6A\xFF\x68", "xxxxxx") ||
-       !guard(ctor + kCtor_SetIdCall, a->acklay_data_ctor + kCtor_SetIdCall, "AcklayData ctor SetID", "\xE8",
-              "x"))
+   if (!guard(ctor, a->acklay_data_ctor, "AcklayData ctor", f.ctorPrologue, f.ctorPrologueMask) ||
+       !guard(ctor + f.ctorSetId, a->acklay_data_ctor + f.ctorSetId, "AcklayData ctor SetID", "\xE8", "x") ||
+       (f.ctorGsCtor &&
+        !guard(ctor + f.ctorGsCtor, a->acklay_data_ctor + f.ctorGsCtor, "AcklayData ctor GameSound", "\xE8", "x")))
       return false;
 
    // Called through, so taken from the code: right on any build that passes the checks.
-   s_poseFind = reinterpret_cast<PoseFindFn>(const_cast<uint8_t*>(call_target(fn + kFoley_PoseFind)));
-   s_setId    = reinterpret_cast<SetIdFn>(const_cast<uint8_t*>(call_target(ctor + kCtor_SetIdCall)));
+   auto callee = [](const uint8_t* c) { return const_cast<uint8_t*>(follow_thunks(call_target(c))); };
+   s_poseFind = reinterpret_cast<PoseFindFn>(callee(fn + f.poseFind.off));
+   s_setId    = reinterpret_cast<SetIdFn>(callee(ctor + f.ctorSetId));
+   s_gsCtor   = f.ctorGsCtor ? reinterpret_cast<GameSoundCtorFn>(callee(ctor + f.ctorGsCtor)) : nullptr;
+   s_play     = f.pickIsPlayCall ? callee(fn + f.pick.off) : nullptr;
 
    // Stock values, through the operands about to be redirected.
    uint32_t table, lift;
-   std::memcpy(&table, fn + kFoley_BoneTable + 2, 4);
-   std::memcpy(&lift, fn + kFoley_Lift + 3, 4);
+   std::memcpy(&table, fn + f.boneTable.off + f.boneTable.at, 4);
+   std::memcpy(&lift, fn + f.lift.off + f.lift.at, 4);
    std::memcpy(s_stockBones, reinterpret_cast<const void*>((uintptr_t)table), sizeof(s_stockBones));
-   s_stockFootHeight = *reinterpret_cast<const float*>((uintptr_t)h1);
+   s_stockFootHeight = *reinterpret_cast<const float*>((uintptr_t)h0);
    s_stockLiftHeight = *reinterpret_cast<const float*>((uintptr_t)lift);
    use_stock();
 
-   patch_disp(fn + kFoley_BoneTable + 2, s_bones);
-   patch_disp(fn + kFoley_Height1 + 4, &s_footHeight);
-   patch_disp(fn + kFoley_Height2 + 4, &s_footHeight);
-   patch_disp(fn + kFoley_Height3 + 4, &s_footHeight);
-   patch_disp(fn + kFoley_Lift + 3, &s_liftHeight);
-   patch_call(fn + kFoley_PickSound, shim_pick_sound, 14);
-   s_lookupCountImm = fn + kFoley_LookupCnt + 2;
-   s_footCountImm   = fn + kFoley_FootCnt + 2;
+   patch_disp(fn + f.boneTable.off + f.boneTable.at, s_bones);
+   for (int i = 0; i < f.numHeights; ++i) patch_disp(fn + f.heights[i].off + f.heights[i].at, &s_footHeight);
+   patch_disp(fn + f.lift.off + f.lift.at, &s_liftHeight);
+   if (f.pickIsPlayCall)
+      patch_call(fn + f.pick.off, shim_play_mt, 5);
+   else
+      patch_call(fn + f.pick.off, shim_pick_sound, 14);
+   s_lookupCountImm = fn + f.lookupCount.off + f.lookupCount.at;
+   s_footCountImm   = fn + f.footCount.off + f.footCount.at;
    remember(s_lookupCountImm, 1);
    remember(s_footCountImm, 1);
 
@@ -769,8 +991,35 @@ bool install_footsteps(uintptr_t base, const GameAddrs* a)
    return true;
 }
 
+// Modtools: the stop test is x87, `FLD ST0 / FMUL ST1 / FMUL [2.25]` then
+// `FLD [ESP+0xC] / FCOMPP` against the squared distance. The first three become
+// a call to shim_melee_mt.
+bool install_melee_modtools(uintptr_t base, const GameAddrs* a)
+{
+   if (!a->acklay_melee_branch || !a->acklay_melee_site) return false;
+   const auto* branch = static_cast<const uint8_t*>(resolve(base, a->acklay_melee_branch));
+   uint8_t*    site   = static_cast<uint8_t*>(resolve(base, a->acklay_melee_site));
+
+   // MOV ECX,[EAX+0x460] / TEST ECX,ECX / JZ rel32: the mAcklayData test that opens the branch.
+   if (!guard(branch, a->acklay_melee_branch, "DoMelee Acklay branch", "\x8B\x88\x60\x04\x00\x00\x85\xC9\x0F\x84",
+              "xxxxxxxxxx") ||
+       // FLD ST0 / FMUL ST1 / FMUL [abs] / FLD [ESP+0xC] / FCOMPP
+       !guard(site, a->acklay_melee_site, "DoMelee melee stop",
+              "\xD9\xC0\xD8\xC9\xD8\x0D\x00\x00\x00\x00\xD9\x44\x24\x0C\xDE\xD9", "xxxxxx????xxxxxx"))
+      return false;
+   uint32_t k;
+   std::memcpy(&k, site + 6, 4);
+   if (*reinterpret_cast<const float*>((uintptr_t)k) != kStockMeleeFactor) {
+      install_log("[AcklayFeatures] skipped melee stop: 0x%08X does not read 2.25", (unsigned)a->acklay_melee_site);
+      return false;
+   }
+   patch_call(site, shim_melee_mt, 10);
+   return true;
+}
+
 bool install_melee(uintptr_t base, const GameAddrs* a)
 {
+   if (is_modtools()) return install_melee_modtools(base, a);
    if (!a->acklay_melee_branch || !a->acklay_melee_site || !a->acklay_melee_mul) return false;
    const auto* branch = static_cast<const uint8_t*>(resolve(base, a->acklay_melee_branch));
    uint8_t*    site   = static_cast<uint8_t*>(resolve(base, a->acklay_melee_site));
@@ -806,11 +1055,11 @@ bool s_installed = false;
 
 void acklay_features_install(uintptr_t base)
 {
-   // Release only: modtools has its own layout and none of these sites mapped.
-   if (g_build != GameBuild::Steam && g_build != GameBuild::GOG) {
-      if (g_build == GameBuild::Modtools)
-         install_log("[AcklayFeatures] NOT installed: not mapped on modtools yet");
-      return;
+   switch (g_build) {
+   case GameBuild::Steam:
+   case GameBuild::GOG:      L = &kLayoutRelease; break;
+   case GameBuild::Modtools: L = &kLayoutModtools; break;
+   default:                  return;
    }
    const auto* a = g_addr;
 
@@ -843,6 +1092,8 @@ void acklay_features_uninstall()
       protected_write(p.at, p.orig, p.len);
    }
    s_foley    = nullptr;
+   s_play     = nullptr;
+   s_gsCtor   = nullptr;
    s_cur      = nullptr;
    s_count    = kMaxFeet;
    s_installed = false;
