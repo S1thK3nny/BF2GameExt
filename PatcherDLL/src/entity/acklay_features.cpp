@@ -193,7 +193,7 @@ bool on_property(void* cls, uint32_t hash, const char* value)
       c.radius    = c.hasRadius ? r : kStockRadius;
    } else if (hash == kCollisionOffset) {
       float v[3] = {};
-      const int n = value ? std::sscanf(value, "%f %f %f", &v[0], &v[1], &v[2]) : 0;
+      const int n = value ? sscanf_s(value, "%f %f %f", &v[0], &v[1], &v[2]) : 0;
       c.hasOffset = n == 1 || n == 3;
       c.offset[0] = n == 3 ? v[0] : 0.0f;
       c.offset[1] = n == 3 ? v[1] : (n == 1 ? v[0] : 0.0f);
