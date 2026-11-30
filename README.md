@@ -18,6 +18,7 @@ A DLL extension for Star Wars Battlefront II (2005) that exposes new modding cap
 - **[Tutorials](docs/tutorials/README.md)** - step-by-step guides with munge-ready example assets
 - **[Lua API](docs/user/LUA_API.md)** - functions callable from mission scripts
 - **[ODF Properties](docs/user/ODF_PROPERTIES.md)** - custom properties for soldier, weapon, ordnance and vehicle classes
+- **[Acklay Creatures](docs/user/ACKLAY.md)** - `IsAcklay` creature switches: check sphere, melee stop distance, footsteps
 - **[Loading Screen](docs/user/LOADING_SCREEN.md)** - custom loading screen parameters
 - **[HUD System](docs/user/HUD.md)** - new HUD events, `TransformNumberMath` and `FillFrom` for `.hud` files
 - **[HUD Properties](docs/user/HUD_PROPERTIES.md)** - every event, property and transform parameter added to `.hud` files

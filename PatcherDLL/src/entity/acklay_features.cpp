@@ -96,8 +96,8 @@ struct Cfg {
    float    radius    = kStockRadius;
    bool     hasOffset = false;
    float    offset[3] = {};
-   bool     hasMelee  = false;
-   float    meleeSq   = 0.0f;   // AcklayMeleeRadius squared
+   bool     hasStop   = false;
+   float    stopSq    = 0.0f;   // AcklayStopDistance squared
 
    uint8_t  boneCount      = 0;   // 0 = stock bones
    bool     bonesInherited = false;
@@ -129,7 +129,7 @@ constexpr uint32_t kTerrainTilt     = pbl_hash("AcklayTerrainTilt");
 constexpr uint32_t kFootsteps       = pbl_hash("AcklayFootsteps");
 constexpr uint32_t kCollisionRadius = pbl_hash("AcklayCollisionRadius");
 constexpr uint32_t kCollisionOffset = pbl_hash("AcklayCollisionOffset");
-constexpr uint32_t kMeleeRadius     = pbl_hash("AcklayMeleeRadius");
+constexpr uint32_t kStopDistance    = pbl_hash("AcklayStopDistance");
 constexpr uint32_t kFootBone        = pbl_hash("AcklayFootBone");
 constexpr uint32_t kFootHeight      = pbl_hash("AcklayFootHeight");
 constexpr uint32_t kFootLiftHeight  = pbl_hash("AcklayFootLiftHeight");
@@ -172,7 +172,7 @@ bool on_property(void* cls, uint32_t hash, const char* value)
 {
    const uint8_t bit = switch_bit(hash);
    const int     snd = bit ? -1 : sound_index(hash);
-   if (!bit && snd < 0 && hash != kCollisionRadius && hash != kCollisionOffset && hash != kMeleeRadius &&
+   if (!bit && snd < 0 && hash != kCollisionRadius && hash != kCollisionOffset && hash != kStopDistance &&
        hash != kFootBone && hash != kFootHeight && hash != kFootLiftHeight)
       return false;
    if (!cls) return true;
@@ -198,10 +198,10 @@ bool on_property(void* cls, uint32_t hash, const char* value)
       c.offset[0] = n == 3 ? v[0] : 0.0f;
       c.offset[1] = n == 3 ? v[1] : (n == 1 ? v[0] : 0.0f);
       c.offset[2] = n == 3 ? v[2] : 0.0f;
-   } else if (hash == kMeleeRadius) {
+   } else if (hash == kStopDistance) {
       float d = 0.0f;
-      c.hasMelee = parse_float(value, &d) && d >= 0.0f;
-      c.meleeSq  = c.hasMelee ? d * d : 0.0f;
+      c.hasStop = parse_float(value, &d) && d >= 0.0f;
+      c.stopSq  = c.hasStop ? d * d : 0.0f;
    } else if (hash == kFootBone) {
       // The first line in this class's own ODF replaces the inherited list.
       if (c.bonesInherited) {
@@ -406,7 +406,7 @@ float __cdecl melee_stop_sq(void* gameObject, float radius)
    uint8_t* soldier = get_entity(gameObject, nullptr);
    if (!soldier) return stock;
    const Cfg* c = find_cfg(at<void*>(soldier, kSoldier_Class));
-   return c && c->hasMelee ? c->meleeSq : stock;
+   return c && c->hasStop ? c->stopSq : stock;
 }
 
 // Called in place of `MOVSS XMM1,[EBP-0x10] / MULSS XMM1,[2.25]`; the second

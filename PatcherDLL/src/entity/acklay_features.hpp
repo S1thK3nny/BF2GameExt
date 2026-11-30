@@ -33,10 +33,11 @@
 //                                    of the same size
 //   AcklayCollisionOffset = "0 0 0"  its centre in the unit's own frame; a single
 //                                    number is a height along the unit's up axis
-//   AcklayMeleeRadius = 1.5 x radius how close, origin to origin, an Acklay AI
-//                                    closes in during melee before it holds; 0 =
-//                                    it never holds. The swing itself is still
-//                                    gated by the weapon's MaxRange.
+//   AcklayStopDistance               how close, origin to origin, an Acklay AI
+//                                    closes in during melee before it holds;
+//                                    stock 1.5 x radius, 0 = it never holds. The
+//                                    swing itself is still gated by the weapon's
+//                                    MaxRange.
 //   AcklayFootBone = "bone"          repeatable, at most 6; the first in a class
 //                                    replaces the inherited list. Stock is
 //                                    bone_l_finger1..3, bone_r_finger1..3.

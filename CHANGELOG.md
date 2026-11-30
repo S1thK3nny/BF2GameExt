@@ -121,8 +121,8 @@ Scripts can check the running version through `GameExt.version` or
   - `AcklayTerrainTilt`: leaning into slopes.
   - `AcklayFootsteps`: the footsteps.
 
-  `AcklayCollisionRadius` and `AcklayCollisionOffset` set the check sphere, otherwise a fixed 3 m round the feet, which stops a creature bigger than the Acklay being hit on its far limbs. Mine triggers, vehicle boarding reach and some AI checks read the same radius. `AcklayMeleeRadius` sets how close an AI creature walks in to melee, otherwise 1.5 times that radius. `AcklayFootBone`, `AcklayFootstepSound0` to `5`, `AcklayFootHeight` and `AcklayFootLiftHeight` replace the Acklay's fixed claws and step sounds, walker-style. The body itself is already the creature's own: an `IsAcklay` unit collides with the primitives of its `GeometryName` model. Inherited through `ClassParent`. Steam and GOG only for now.
-  See [ODF properties](docs/user/ODF_PROPERTIES.md#notes-on-isacklay).
+  `AcklayCollisionRadius` and `AcklayCollisionOffset` set the check sphere, otherwise a fixed 3 m round the feet, which stops a creature bigger than the Acklay being hit on its far limbs. Mine triggers, vehicle boarding reach and some AI checks read the same radius. `AcklayStopDistance` sets how close an AI creature walks in to melee, otherwise 1.5 times that radius. `AcklayFootBone`, `AcklayFootstepSound0` to `5`, `AcklayFootHeight` and `AcklayFootLiftHeight` replace the Acklay's fixed claws and step sounds, walker-style. The body itself is already the creature's own: an `IsAcklay` unit collides with the primitives of its `GeometryName` model. Inherited through `ClassParent`. Steam and GOG only for now.
+  See [Acklay Creatures](docs/user/ACKLAY.md).
 - **`dualcannon` weapon class** - A `cannon` with a second gun in the soldier's other
   hand (`OffhandGeometryName`, `OffhandHardPoint`, `OffhandFirePointName`) that fires
   from each gun in turn, per trigger pull or within a salvo (`AlternateMode`). Each gun
