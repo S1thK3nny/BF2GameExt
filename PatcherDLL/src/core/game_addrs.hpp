@@ -1781,6 +1781,48 @@ namespace modtools {
    // and soldier Update calls it once (8 callers, through the thunk 0x0040B177).
    constexpr uintptr_t damageable_update_status          = 0x004CEF40;
 
+   // ---- Acklay feature switches (entity/acklay_features.cpp) -------------------
+   //
+   // Read off BF2_modtools_NoDVD.exe by disassembly; the release sites have
+   // their modtools counterparts at these addresses, x87 where release is SSE.
+
+   // The class-bit tests `TEST BYTE [reg+0x8BC],0x20` (EntitySoldierClass::m_bIsAcklay)
+   // that follow the hero-flag test `TEST BYTE [EAX+0x36C],2`, each followed by a
+   // JNZ taken on an Acklay. Buff{Offense,Defense,Health} @0x0052A5A0/600/660,
+   // DebuffDamage @0x005315A0, UpdateBuffTimers in EntitySoldier::Update's buff
+   // block: EAX = mClass. The roll in UpdateIndirect (0x0053B920): EDX = mClass
+   // from [ESI+0x218].
+   constexpr uintptr_t acklay_gate_buff_offense  = 0x0052A5AF;
+   constexpr uintptr_t acklay_gate_buff_defense  = 0x0052A60F;
+   constexpr uintptr_t acklay_gate_buff_health   = 0x0052A66F;
+   constexpr uintptr_t acklay_gate_debuff_damage = 0x005315AF;
+   constexpr uintptr_t acklay_gate_buff_timers   = 0x00544E1E;
+   constexpr uintptr_t acklay_gate_roll          = 0x0053BBED;
+   // ApplyPush (0x00545540): `MOV EAX,[EDI+0x460] / TEST EAX,EAX` (mAcklayData,
+   // EDI the soldier) / JNZ to the return. EAX is reloaded before any later read.
+   constexpr uintptr_t acklay_gate_push          = 0x00545546;
+   // EntitySoldier::Update (0x00545B20, `this` = Controllable sub-object in EBX),
+   // Acklay branch: `TEST BYTE [EBX+0x7A4],2` (grounded) / JZ past the terrain tilt.
+   constexpr uintptr_t acklay_gate_tilt          = 0x00545E55;
+   // EntitySoldier::RecalculateAABB(), thiscall on the CollisionObject sub-object
+   // (soldier+0xC), called through the thunk 0x0040BE60. mAcklayData at +0x454.
+   constexpr uintptr_t soldier_recalculate_aabb  = 0x0052BAB0;
+   // EntitySoldier::UpdateAcklayFoleyFX(const RedPose&, const PblMatrix&): thiscall
+   // on the soldier, RET 8, x87. Its one caller is EntitySoldier::Render at the
+   // CALL below (to the thunk 0x0040C310). Found through the stock bone table
+   // (bone_l_finger1..3, bone_r_finger1..3) at 0x00A40770.
+   constexpr uintptr_t acklay_foley_fx           = 0x0052DDB0;
+   constexpr uintptr_t acklay_foley_fx_call      = 0x00536F73;
+   // AcklayData::AcklayData: builds its two 0x14-byte GameSounds with
+   // GameSound::GameSound(true) at +0x14, then SetID("acklaystepleft") at +0x96.
+   constexpr uintptr_t acklay_data_ctor          = 0x005338F0;
+   // AttackPatterns::DoMelee (0x005C0BA0), Acklay branch: `MOV ECX,[EAX+0x460] /
+   // TEST ECX,ECX / JZ` (mAcklayData), then the stop test in x87: `FLD ST0 /
+   // FMUL ST1 / FMUL [2.25]` at the site, compared with the squared distance.
+   // EDI holds GetMe()->GetGameObject() there.
+   constexpr uintptr_t acklay_melee_branch       = 0x005C0C25;
+   constexpr uintptr_t acklay_melee_site         = 0x005C0C93;
+
 } // namespace modtools
 
 // =============================================================================
@@ -2137,6 +2179,9 @@ namespace steam {
    // EntitySoldierClass copy ctor (this, parent, hash), RET 8 - sole caller is
    // EntitySoldierClass::Derive @0x4FA93D.  entity/soldier_stance_flags.cpp.
    constexpr uintptr_t soldier_class_copy_ctor     = 0x004F5CC0;
+   // EntitySoldier::RecalculateAABB(), thiscall on the CollisionObject sub-object
+   // (soldier+0xC). entity/acklay_features.cpp.
+   constexpr uintptr_t soldier_recalculate_aabb    = 0x004E1210;
    constexpr uintptr_t soldier_render              = 0x004E23D0; // EntitySoldier::Render (this->class @ +0x3AC)
    constexpr uintptr_t soldier_element_render_ctx  = 0x0048DC90; // SoldierElement::RenderUsingContext (this->class @ +0x130)
    constexpr uintptr_t shading_pose_create_state   = 0x006ED4F0; // RedShadingPose::CreateShadingState
@@ -3272,6 +3317,38 @@ namespace steam {
    // 8 callers.
    constexpr uintptr_t damageable_update_status          = 0x00488910;
 
+   // ---- Acklay feature switches (entity/acklay_features.cpp) -------------------
+
+   // The class-bit tests `TEST BYTE [EAX+0x6C8],0x20` (EntitySoldierClass::m_bIsAcklay)
+   // that follow the hero-flag test, each followed by a JNZ taken on an Acklay:
+   // Buff{Offense,Defense,Health}, DebuffDamage, UpdateBuffTimers, and the roll in
+   // UpdateIndirect (EAX = mClass from [EDI+0x200] there).
+   constexpr uintptr_t acklay_gate_buff_offense  = 0x004F375F;
+   constexpr uintptr_t acklay_gate_buff_defense  = 0x004F379F;
+   constexpr uintptr_t acklay_gate_buff_health   = 0x004F37DF;
+   constexpr uintptr_t acklay_gate_debuff_damage = 0x004F3824;
+   constexpr uintptr_t acklay_gate_buff_timers   = 0x004F3941;
+   constexpr uintptr_t acklay_gate_roll          = 0x004F0388;
+   // ApplyPush: `CMP [ESI+0x448],0` (mAcklayData, ESI the soldier) / JNZ to the return.
+   constexpr uintptr_t acklay_gate_push          = 0x004E1699;
+   // Update, Acklay branch: `TEST BYTE [EDI+0x794],2` (grounded; EDI the Controllable
+   // sub-object, soldier+0x240) / JZ past the terrain tilt.
+   constexpr uintptr_t acklay_gate_tilt          = 0x004E8D69;
+   // EntitySoldier::UpdateAcklayFoleyFX(const RedPose&, const PblMatrix&): thiscall
+   // on the soldier, RET 8; its one caller is EntitySoldier::Render at the CALL below.
+   constexpr uintptr_t acklay_foley_fx           = 0x004E8540;
+   constexpr uintptr_t acklay_foley_fx_call      = 0x004E3668;
+   // AcklayData::AcklayData; its CALL GameSound::SetID (thiscall(name, bool, bool),
+   // RET 0xC) is at +0xC8.
+   constexpr uintptr_t acklay_data_ctor          = 0x004DE640;
+   // AttackPatterns::DoMelee (0x00660AC0), Acklay branch: `CMP [EAX+0x448],0` / JZ
+   // (mAcklayData), then the stop test `radius * 2.25 * radius >= distSq`:
+   // `MOVSS XMM1,[EBP-0x10] / MULSS XMM1,[2.25]` at the site and the second
+   // `MULSS XMM1,[EBP-0x10]` at the mul. ESI holds GetMe()->GetGameObject() there.
+   constexpr uintptr_t acklay_melee_branch       = 0x00660B49;
+   constexpr uintptr_t acklay_melee_site         = 0x00660BD7;
+   constexpr uintptr_t acklay_melee_mul          = 0x00660BF1;
+
 } // namespace steam
 
 // =============================================================================
@@ -3749,6 +3826,10 @@ namespace gog {
    constexpr uintptr_t soldier_class_set_property     = 0x004f82e0;
    // port_gog.py deep: 22/22 insns, shift +0x0
    constexpr uintptr_t soldier_class_copy_ctor        = 0x004f5cc0;
+   // Assumed at Steam's address, shift +0x0 like the soldier code around it
+   // (prone_acklay_gate_jnz, soldier_render); not yet run through port_gog.py.
+   // The installer's prologue guard declines if it is wrong.
+   constexpr uintptr_t soldier_recalculate_aabb       = 0x004e1210;
    constexpr uintptr_t soldier_render                 = 0x004e23d0;
    constexpr uintptr_t soldier_element_render_ctx     = 0x0048dc90;
    constexpr uintptr_t shading_pose_create_state      = 0x006ee5a0;
@@ -4458,6 +4539,28 @@ namespace gog {
    // and UpdateStatus (ECX, XMM1, plain RET).
    constexpr uintptr_t damageable_health_change_callback = 0x004897D0;
    constexpr uintptr_t damageable_update_status          = 0x00488910;
+
+   // ---- Acklay feature switches (entity/acklay_features.cpp) -------------------
+
+   // Assumed at Steam's addresses, shift +0x0 like the soldier code around them
+   // (soldier_class_set_property, soldier_recalculate_aabb); not yet run through
+   // port_gog.py. Every site is byte-checked at install and skipped if it differs.
+   constexpr uintptr_t acklay_gate_buff_offense  = 0x004F375F;
+   constexpr uintptr_t acklay_gate_buff_defense  = 0x004F379F;
+   constexpr uintptr_t acklay_gate_buff_health   = 0x004F37DF;
+   constexpr uintptr_t acklay_gate_debuff_damage = 0x004F3824;
+   constexpr uintptr_t acklay_gate_buff_timers   = 0x004F3941;
+   constexpr uintptr_t acklay_gate_roll          = 0x004F0388;
+   constexpr uintptr_t acklay_gate_push          = 0x004E1699;
+   constexpr uintptr_t acklay_gate_tilt          = 0x004E8D69;
+   constexpr uintptr_t acklay_foley_fx           = 0x004E8540;
+   constexpr uintptr_t acklay_foley_fx_call      = 0x004E3668;
+   constexpr uintptr_t acklay_data_ctor          = 0x004DE640;
+   // AttackPatterns::DoMelee: assumed at Steam + 0x10A0, the shift of the AI code
+   // around it (tentacle_enforce_collisions, ai_lod_interval_t4); byte-checked.
+   constexpr uintptr_t acklay_melee_branch       = 0x00661BE9;
+   constexpr uintptr_t acklay_melee_site         = 0x00661C77;
+   constexpr uintptr_t acklay_melee_mul          = 0x00661C91;
 
 } // namespace gog
 

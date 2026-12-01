@@ -46,6 +46,7 @@
 #include "entity/directional_rolls.hpp"
 #include "entity/directional_jets.hpp"
 #include "entity/damage_effect_requires_pilot.hpp"
+#include "entity/acklay_features.hpp"
 #include "entity/flyer_carrier_fixes.hpp"
 #include "util/sound_diag.hpp"
 #include "util/game_log_lock.hpp"
@@ -398,6 +399,7 @@ static void install_patches_impl(uintptr_t exe_base, const char* ini_path)
    directional_rolls_install(exe_base);       // after odf_gameext_props: its ODF listeners; Detours .text
    directional_jets_install(exe_base);        // after odf_gameext_props: its ODF listeners; rewrites a CALL rel32 - needs the RW window
    damage_effect_requires_pilot_install(exe_base); // after odf_gameext_props: its ODF listeners; Detours .text
+   acklay_features_install(exe_base);         // after odf_gameext_props: its ODF listeners; byte-patches and Detours .text - needs the RW window
    hero_team_switch_fix_install(exe_base);    // byte-patches .text — needs the RW window
    command_post_null_fix_install(exe_base);
    matrix_basis_fix_install(exe_base);

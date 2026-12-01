@@ -115,6 +115,15 @@ See **[HUD System](HUD.md)** for how to use them and **[HUD Properties](HUD_PROP
   <sub>*Taken with [Star Wars Battlefront 3 Legacy](https://www.moddb.com/mods/star-wars-battlefront-iii-legacy). Prone applies to vanilla and any mod*</sub>
 
 - **Per-Unit Stance Limits** - `DisableProne = 1` and `DisableCrouch = 1` on a soldier class take that stance away from the unit, for the AI as well as the player. On a unit without crouch the crouch key goes straight to prone; AI sent to a prone spot by a unit without prone crouches there instead. Off by default and inherited through `ClassParent`. ODF: `DisableProne = 1`, `DisableCrouch = 1`
+- **Acklay Feature Switches** - `IsAcklay = 1` makes a soldier class a creature: it keeps the collision primitives of its own model instead of the human capsules. It also brings a bundle of fixed behaviours. Each of those can now be turned off on its own:
+  - `AcklayBuffImmune = 0`: takes buffs and the damage debuff.
+  - `AcklayNoRoll = 0`: can roll.
+  - `AcklayPushImmune = 0`: can be knocked back.
+  - `AcklayTerrainTilt = 0`: stays upright on slopes.
+  - `AcklayFootsteps = 0`: silent.
+
+  The 3 m check sphere that clips a big creature's limbs is now set with `AcklayCollisionRadius` and `AcklayCollisionOffset`, and how close an AI creature walks in to melee with `AcklayStopDistance`. Footsteps follow walkers' pattern, up to 6 feet set with `AcklayFootBone` and `AcklayFootstepSound0` to `5`, so a new creature's own feet and sounds can be used. Inherited through `ClassParent`. See [Acklay Creatures](ACKLAY.md).
+- **Acklay Footstep Fix** - Acklay footsteps were tested once per rendered frame against a fixed distance, so the faster the frame rate, the faster a foot had to move to be heard, and steps went missing at high frame rates. They now play the way they do at 30 FPS at any frame rate, for the stock Acklay and every other `IsAcklay` unit. Always on.
 - **Directional Rolls** - A roll can go sideways, but BF2 only has a forward dive, so a side roll is a forward dive twisted toward the roll. With `UseDirectionalRolls` a side roll plays `diveleft` or `diveright` from the soldier's bank (e.g. `human_rifle_diveleft_full`), following the roll's real direction through turns as a forward roll does, picked and looked up the way `UseDirectionalJumps` handles side jumps. A side without its dive keeps the stock roll. Animation only; inherited through `ClassParent`. ODF: `UseDirectionalRolls = 1`
 - **Directional Jets** - A jetting soldier plays one animation, `jetpack_hover`, whichever way it moves. With `UseDirectionalJets` its legs blend toward `jetpack_hover_forward`, `_backward`, `_left` and `_right` by the way it moves and how fast, all the way at the unit's top jet speed (its `MaxSpeed`, `MaxStrafeSpeed` and `ControlSpeed` jet values), so the legs can trail behind a move. Found like the side dives (e.g. `human_rifle_jetpack_hover_forward`); a way without one keeps the hover. Lower body only; inherited through `ClassParent`. ODF: `UseDirectionalJets = 1`
 

@@ -114,6 +114,15 @@ Scripts can check the running version through `GameExt.version` or
   without one keeps the hover. Works with `ComboAnimIncrease` on or off. Lower
   body only, for every soldier you see, and inherited through `ClassParent`.
   See [ODF properties](docs/user/ODF_PROPERTIES.md#soldier-classes).
+- **Acklay feature switches** - Soldier ODF properties that turn off, one at a time, what `IsAcklay = 1` brings beyond its body:
+  - `AcklayBuffImmune`: immunity to buffs and the damage debuff.
+  - `AcklayNoRoll`: no rolling.
+  - `AcklayPushImmune`: no knockback.
+  - `AcklayTerrainTilt`: leaning into slopes.
+  - `AcklayFootsteps`: the footsteps.
+
+  `AcklayCollisionRadius` and `AcklayCollisionOffset` set the check sphere, otherwise a fixed 3 m round the feet, which stops a creature bigger than the Acklay being hit on its far limbs. Mine triggers, vehicle boarding reach and some AI checks read the same radius. `AcklayStopDistance` sets how close an AI creature walks in to melee, otherwise 1.5 times that radius. `AcklayFootBone`, `AcklayFootstepSound0` to `5`, `AcklayFootHeight` and `AcklayFootLiftHeight` replace the Acklay's fixed claws and step sounds, walker-style. The body itself is already the creature's own: an `IsAcklay` unit collides with the primitives of its `GeometryName` model. Inherited through `ClassParent`.
+  See [Acklay Creatures](docs/user/ACKLAY.md).
 - **`dualcannon` weapon class** - A `cannon` with a second gun in the soldier's other
   hand (`OffhandGeometryName`, `OffhandHardPoint`, `OffhandFirePointName`) that fires
   from each gun in turn, per trigger pull or within a salvo (`AlternateMode`). Each gun
@@ -263,6 +272,10 @@ Scripts can check the running version through `GameExt.version` or
 - AT-AT, AT-TE and spider walker footsteps went quiet at high frame rates, often
   after just the first step, and only came back while boosting. Walkers now play
   their footsteps at any frame rate, the way they do at 30 FPS.
+- Acklay footsteps had the same problem: the faster the frame rate, the faster a
+  foot had to move to be heard, so steps went missing. The Acklay and every other
+  `IsAcklay` unit now play their footsteps at any frame rate, the way they do at
+  30 FPS.
 - With a pad connected, every map load reset part of your controls: second keys and
   pad buttons bound in Options -> Controls were replaced by the pad layout. Your
   keyboard bindings now stay as you set them.

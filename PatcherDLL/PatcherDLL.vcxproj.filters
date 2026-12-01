@@ -211,6 +211,9 @@
     <ClInclude Include="src\entity\damage_effect_requires_pilot.hpp">
       <Filter>entity</Filter>
     </ClInclude>
+    <ClInclude Include="src\entity\acklay_features.hpp">
+      <Filter>entity</Filter>
+    </ClInclude>
     <ClInclude Include="src\entity\directional_rolls.hpp">
       <Filter>entity</Filter>
     </ClInclude>
@@ -541,6 +544,9 @@
       <Filter>entity</Filter>
     </ClCompile>
     <ClCompile Include="src\entity\damage_effect_requires_pilot.cpp">
+      <Filter>entity</Filter>
+    </ClCompile>
+    <ClCompile Include="src\entity\acklay_features.cpp">
       <Filter>entity</Filter>
     </ClCompile>
     <ClCompile Include="src\entity\directional_rolls.cpp">
