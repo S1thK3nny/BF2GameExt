@@ -272,6 +272,10 @@ Scripts can check the running version through `GameExt.version` or
 - AT-AT, AT-TE and spider walker footsteps went quiet at high frame rates, often
   after just the first step, and only came back while boosting. Walkers now play
   their footsteps at any frame rate, the way they do at 30 FPS.
+- Acklay footsteps had the same problem: the faster the frame rate, the faster a
+  foot had to move to be heard, so steps went missing. The Acklay and every other
+  `IsAcklay` unit now play their footsteps at any frame rate, the way they do at
+  30 FPS.
 - With a pad connected, every map load reset part of your controls: second keys and
   pad buttons bound in Options -> Controls were replaced by the pad layout. Your
   keyboard bindings now stay as you set them.

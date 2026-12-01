@@ -81,6 +81,13 @@
 // looks up), and skips the call when AcklayFootsteps = 0. A class with no
 // footstep values runs with the stock bones, counts and constants.
 //
+// Step rate, every IsAcklay unit. A foot arms when it rises, and plays when it
+// falls, more than 0.01 since the last call: per rendered frame, so the speed a
+// foot needed grew with the frame rate and slow plants went quiet. Both compares
+// are pointed at 0.01 * 30 * GameLoop::sClientDeltaTime (the time the soldier
+// animator advances by), set by the wrapper before each call: the 30 fps speed
+// at any frame rate, as walker_footstep_fix does for walkers.
+//
 // Multiplayer: nothing new goes on the wire. Buffs, push and damage are decided
 // by the host; footsteps are local only. Both sides should load the same ODF.
 //
@@ -93,7 +100,8 @@
 //   own shims; the push test is `MOV EAX,[EDI+0x460] / TEST EAX,EAX`, 8 bytes;
 // - the melee stop is x87: `FLD ST0 / FMUL ST1 / FMUL [2.25]` becomes a call
 //   that leaves the stop distance squared on top of the radius;
-// - UpdateAcklayFoleyFX reads the 2.5 five times, and its sound pick is spread
+// - UpdateAcklayFoleyFX reads the 2.5 five times and the 0.01 twice (release
+//   loads it once into XMM2), and its sound pick is spread
 //   over unrelated instructions, so the CALL to GameSound::Play after it is
 //   taken instead and ECX set there. Configured sounds are built with
 //   GameSound(false), which keeps them out of the engine's global sound list.

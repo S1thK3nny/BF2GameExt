@@ -66,6 +66,12 @@ AcklayStopDistance    = 3.0
 
 An `IsAcklay` unit plays a footstep each time one of its foot bones comes down: when the bone, in the model's own space, drops below `AcklayFootHeight` after rising more than `AcklayFootLiftHeight` above it. Walking through water adds the class's `WakeWaterSplashEffect`, with the depth that counts also taken from `AcklayFootHeight`.
 
+The foot must also be moving when it crosses those heights: faster than 0.3 m/s up or down. A foot that eases to a stop just as it lands may plant without a sound. In stock BF2 that speed grew with the frame rate, so footsteps went quiet at high frame rates; with BF2GameExt it is the same at any frame rate, for every `IsAcklay` unit including the stock Acklay.
+
+Each foot is tested against the one `AcklayFootHeight`, so the foot bones should sit at the same height when planted. A bone that rests higher on one side than the other never drops below the height and stays silent.
+
+Footsteps are only tested while the unit is drawn at full detail, so a distant unit is silent, and never while the unit is seen in first person.
+
 The stock feet are the Acklay's six claws, `bone_l_finger1` to `3` and `bone_r_finger1` to `3`.
 
 ```

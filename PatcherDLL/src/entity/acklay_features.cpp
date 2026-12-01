@@ -541,6 +541,25 @@ uint32_t s_stockBones[kMaxFeet];
 float    s_stockFootHeight;
 float    s_stockLiftHeight;
 
+// Step rate. Stock arms a foot when it rises, and plays it when it falls, more
+// than 0.01 since the last call. There is one call per rendered frame, so a foot
+// had to move 0.3 m/s at 30 fps but 1.44 m/s at 144 fps, and slow plants went
+// quiet at high frame rates (the walker footstep bug, see walker_footstep_fix).
+// Both compares read s_stepRate instead, the stock 0.01 scaled by the frame
+// time, so the speed a foot needs is the 30 fps one at any frame rate.
+constexpr float kStockStepFps = 30.0f;
+float           s_stockStepRate;
+float           s_stepRate;
+const float*    s_frameTime = nullptr;   // GameLoop::sClientDeltaTime
+
+void update_step_rate()
+{
+   if (!s_frameTime) return;
+   const float dt = *s_frameTime;
+   // Zero while paused, when the pose does not move either: keep the last rate.
+   if (dt > 0.0f) s_stepRate = s_stockStepRate * kStockStepFps * dt;
+}
+
 // The two loop-count immediates (`CMP ESI,0x18` over bones * 4 while looking the
 // bones up, `CMP ESI,6` over the feet) and what they hold now.
 uint8_t* s_lookupCountImm = nullptr;
@@ -596,6 +615,7 @@ void __fastcall hooked_foley(uint8_t* self, void* edx, const void* pose, const v
 {
    const Cfg* c = find_cfg(at<void*>(self, L->soldierClass));
    if (c && (c->off & kOffFootsteps)) return;
+   update_step_rate();
    if (!c || !c->custom_footsteps() || !pose) {
       use_stock();
       s_foley(self, edx, pose, world);
@@ -857,6 +877,8 @@ struct FoleyMap {
    const Operand* heights;       // every read of the 2.5 foot height
    int            numHeights;
    Operand        lift;          // the 0.1 lift threshold
+   const Operand* rates;         // every read of the 0.01 step rate
+   int            numRates;
    Operand        footCount;     // CMP ESI,6
    // Release: the 14-byte pick, replaced. Modtools: the pick is spread over
    // unrelated instructions, so the CALL to Play after it is taken instead.
@@ -876,6 +898,10 @@ const Operand kReleaseHeights[] = {
    {0x15B, 4, "\xF3\x0F\x10\x1D", "xxxx"},   // MOVSS XMM3,[2.5]   water test point
    {0x222, 4, "\xF3\x0F\x5C\x05", "xxxx"},   // SUBSS XMM0,[2.5]   water depth
 };
+// Loaded once into XMM2, which both the rise and the fall compare.
+const Operand kReleaseRates[] = {
+   {0x25E, 4, "\xF3\x0F\x10\x15", "xxxx"},   // MOVSS XMM2,[0.01]
+};
 const FoleyMap kFoleyRelease = {
    "\x55\x8B\xEC\x83\xE4\xF0\x81\xEC\xF8\x00\x00\x00\x56\x57\x8B\xF9", "xxxxxxxxxxxxxxxx",
    {0x40, 2, "\xFF\xB6", "xx"},              // PUSH [ESI+table]
@@ -883,6 +909,7 @@ const FoleyMap kFoleyRelease = {
    {0x5B, 2, "\x83\xFE\x18", "xxx"},
    kReleaseHeights, 3,
    {0x283, 3, "\x0F\x2F\x05", "xxx"},        // COMISS XMM0,[0.1]
+   kReleaseRates, 1,
    {0x3C9, 2, "\x83\xFE\x06", "xxx"},
    // MOV EAX,[EDI+0x448] / MOV ECX,ESI / AND ECX,1 / LEA ECX,[EAX+ECX*8]
    {0x2F8, 0, "\x8B\x87\x48\x04\x00\x00\x8B\xCE\x83\xE1\x01\x8D\x0C\xC8", "xxxxxxxxxxxxxx"},
@@ -899,6 +926,10 @@ const Operand kModtoolsHeights[] = {
    {0x1E0, 2, "\xD8\x0D", "xx"},   //              z
    {0x26A, 2, "\xD8\x25", "xx"},   // FSUB [2.5]   water depth
 };
+const Operand kModtoolsRates[] = {
+   {0x2AD, 2, "\xD8\x1D", "xx"},   // FCOMP [0.01]   rise
+   {0x30D, 2, "\xD8\x1D", "xx"},   // FCOMP [0.01]   fall
+};
 const FoleyMap kFoleyModtools = {
    "\x55\x8B\xEC\x83\xE4\xF0\x81\xEC\x74\x01\x00\x00\x53\x8B\xD9", "xxxxxxxxxxxxxxx",
    {0x40, 2, "\x8B\x86", "xx"},              // MOV EAX,[ESI+table]
@@ -906,6 +937,7 @@ const FoleyMap kFoleyModtools = {
    {0x5F, 2, "\x83\xFE\x18", "xxx"},
    kModtoolsHeights, 5,
    {0x2C0, 2, "\xD8\x1D", "xx"},             // FCOMP [0.1]
+   kModtoolsRates, 2,
    {0x431, 2, "\x83\xFE\x06", "xxx"},
    // MOV ECX,[EBX+0x460] ... LEA ECX,[ECX+EAX*4] / CALL GameSound::Play; the
    // first and last of the pick are checked with the CALL.
@@ -931,6 +963,8 @@ bool install_footsteps(uintptr_t base, const GameAddrs* a)
       return false;
    for (int i = 0; i < f.numHeights; ++i)
       if (!check(f.heights[i])) return false;
+   for (int i = 0; i < f.numRates; ++i)
+      if (!check(f.rates[i])) return false;
    if (f.pickIsPlayCall &&
        (!guard(fn + 0x342, va + 0x342, "UpdateAcklayFoleyFX pick", "\x8B\x8B\x60\x04\x00\x00", "xxxxxx") ||
         !guard(fn + 0x35F, va + 0x35F, "UpdateAcklayFoleyFX pick", "\x8D\x0C\x81", "xxx")))
@@ -943,6 +977,17 @@ bool install_footsteps(uintptr_t base, const GameAddrs* a)
       std::memcpy(&h, fn + f.heights[i].off + f.heights[i].at, 4);
       if (h != h0) {
          install_log("[AcklayFeatures] skipped footsteps: UpdateAcklayFoleyFX height reads differ");
+         return false;
+      }
+   }
+   // Likewise the 0.01 step rate.
+   uint32_t r0;
+   std::memcpy(&r0, fn + f.rates[0].off + f.rates[0].at, 4);
+   for (int i = 1; i < f.numRates; ++i) {
+      uint32_t r;
+      std::memcpy(&r, fn + f.rates[i].off + f.rates[i].at, 4);
+      if (r != r0) {
+         install_log("[AcklayFeatures] skipped footsteps: UpdateAcklayFoleyFX step rate reads differ");
          return false;
       }
    }
@@ -972,11 +1017,20 @@ bool install_footsteps(uintptr_t base, const GameAddrs* a)
    std::memcpy(s_stockBones, reinterpret_cast<const void*>((uintptr_t)table), sizeof(s_stockBones));
    s_stockFootHeight = *reinterpret_cast<const float*>((uintptr_t)h0);
    s_stockLiftHeight = *reinterpret_cast<const float*>((uintptr_t)lift);
+   s_stockStepRate   = *reinterpret_cast<const float*>((uintptr_t)r0);
+   s_stepRate        = s_stockStepRate;
    use_stock();
 
    patch_disp(fn + f.boneTable.off + f.boneTable.at, s_bones);
    for (int i = 0; i < f.numHeights; ++i) patch_disp(fn + f.heights[i].off + f.heights[i].at, &s_footHeight);
    patch_disp(fn + f.lift.off + f.lift.at, &s_liftHeight);
+   // Without the frame time the rate stays the stock 0.01 and nothing else changes.
+   if (a->game_client_delta_time) {
+      s_frameTime = static_cast<const float*>(resolve(base, a->game_client_delta_time));
+      for (int i = 0; i < f.numRates; ++i) patch_disp(fn + f.rates[i].off + f.rates[i].at, &s_stepRate);
+   } else {
+      install_log("[AcklayFeatures] footsteps: no frame time on this build, step rate left stock");
+   }
    if (f.pickIsPlayCall)
       patch_call(fn + f.pick.off, shim_play_mt, 5);
    else
@@ -1091,11 +1145,12 @@ void acklay_features_uninstall()
       const Patch& p = s_patches[--s_numPatches];
       protected_write(p.at, p.orig, p.len);
    }
-   s_foley    = nullptr;
-   s_play     = nullptr;
-   s_gsCtor   = nullptr;
-   s_cur      = nullptr;
-   s_count    = kMaxFeet;
+   s_foley     = nullptr;
+   s_frameTime = nullptr;
+   s_play      = nullptr;
+   s_gsCtor    = nullptr;
+   s_cur       = nullptr;
+   s_count     = kMaxFeet;
    s_installed = false;
    s_cfg.clear();
 }
