@@ -18,3 +18,6 @@
 void aim_assist_load_config(const char* ini_path);
 void aim_assist_install(uintptr_t exe_base);
 void aim_assist_uninstall();
+// Told by the menu script on every shell / mission load. Aim assist stays off
+// in a network game, hosted or joined.
+void aim_assist_set_net_game(bool on);

@@ -2,6 +2,8 @@
 #include "gamepad_sdl.hpp"
 #include "controller_support.hpp"
 #include "util/install_log.hpp"
+#include "core/game_addrs.hpp"
+#include "core/resolve.hpp"
 
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
@@ -133,6 +135,33 @@ struct Slot {
 static Slot  s_slots[kMaxSlots] = {};
 static int   s_slotCount = 0;
 static bool  s_active    = false;
+
+// 2 Dec 2026 (Seb: the Galactic Conquest map scrolled by itself; Steam Input off made no difference): in the
+// menus the game turns the left stick into the mouse cursor, and with no deadzone stick drift crept the cursor
+// to the screen edge, which edge-scrolls the galaxy map. In the shell only, both sticks get a round deadzone of
+// [Controller] MenuStickDeadzone (0 = off). Battles are unchanged.
+static float s_menuDeadzone = 0.2f;
+
+void gamepad_sdl_set_menu_deadzone(float dz)
+{
+   s_menuDeadzone = dz < 0.0f ? 0.0f : (dz > 0.9f ? 0.9f : dz);
+}
+
+static bool in_shell()
+{
+   if (!g_addr || !g_addr->net_in_shell) return false;
+   return *(const uint8_t*)resolve((uintptr_t)GetModuleHandleW(nullptr), g_addr->net_in_shell) != 0;
+}
+
+// Round deadzone, rescaled so the edge of the deadzone is 0 and full tilt stays 1.
+static void stick_deadzone(float& x, float& y, float dz)
+{
+   const float m = sqrtf(x * x + y * y);
+   if (m <= dz) { x = 0.0f; y = 0.0f; return; }
+   const float s = ((m > 1.0f ? 1.0f : m) - dz) / (1.0f - dz) / m;
+   x *= s;
+   y *= s;
+}
 static DWORD s_lastScan  = 0;
 
 static uint16_t s_rumbleLow = 0, s_rumbleHigh = 0;
@@ -233,9 +262,18 @@ static void gamepad_frame()
    }
 }
 
+static BOOL CALLBACK count_device(LPCDIDEVICEINSTANCEA, LPVOID ctx)
+{
+   ++*(int*)ctx;
+   return DIENUM_CONTINUE;
+}
+
 // SDL comes up on the game's input thread, the first time the engine creates
-// DirectInput, and only stays up if it found a pad.
-static bool sdl_start()
+// DirectInput. 2 Dec 2026 (Seb: a pad plugged in after the game started never
+// worked): with no pad at all attached, SDL stays up with one empty slot, so the
+// game gets its pad device now and gamepad_frame fills it when one is plugged in.
+// A pad SDL cannot read (plain DirectInput) keeps the old way: SDL steps aside.
+static bool sdl_start(IDirectInput8A* real)
 {
    static bool tried = false;
    if (tried) return s_active;
@@ -275,12 +313,18 @@ static bool sdl_start()
    }
 
    if (!s_slotCount) {
-      install_log("[Gamepad] SDL found no pad at startup, pads use plain DirectInput");
-      sdl.Quit();
-      return false;
+      int attached = 0;
+      if (real) real->EnumDevices(DI8DEVCLASS_GAMECTRL, count_device, &attached, DIEDFL_ATTACHEDONLY);
+      if (attached) {
+         install_log("[Gamepad] SDL found no pad at startup, pads use plain DirectInput");
+         sdl.Quit();
+         return false;
+      }
+      s_slotCount = 1;   // empty: fill_state reports a centred pad until one is plugged in
+      install_log("[Gamepad] No pad at startup: pad 1 is waiting, plug one in any time");
    }
    for (int i = 0; i < s_slotCount; ++i)
-      install_log("[Gamepad] Pad %d: %s (%04X:%04X)", i + 1, s_slots[i].name, s_slots[i].vid, s_slots[i].pid);
+      if (s_slots[i].pad) install_log("[Gamepad] Pad %d: %s (%04X:%04X)", i + 1, s_slots[i].name, s_slots[i].vid, s_slots[i].pid);
    s_lastScan = GetTickCount();
    s_active = true;
    return true;
@@ -659,11 +703,17 @@ private:
          const float v = sdl.GetGamepadAxis(pad, axis) / 32767.0f;
          return v < -1.0f ? -1.0f : v;
       };
-      st.lX  = axis_value(0, stick(AXIS_LEFTX));
-      st.lY  = axis_value(1, stick(AXIS_LEFTY));
+      float lx = stick(AXIS_LEFTX), ly = stick(AXIS_LEFTY);
+      float rx = stick(AXIS_RIGHTX), ry = stick(AXIS_RIGHTY);
+      if (s_menuDeadzone > 0.0f && in_shell()) {
+         stick_deadzone(lx, ly, s_menuDeadzone);
+         stick_deadzone(rx, ry, s_menuDeadzone);
+      }
+      st.lX  = axis_value(0, lx);
+      st.lY  = axis_value(1, ly);
       st.lZ  = axis_value(2, stick(AXIS_LEFT_TRIGGER));
-      st.lRx = axis_value(3, stick(AXIS_RIGHTX));
-      st.lRy = axis_value(4, stick(AXIS_RIGHTY));
+      st.lRx = axis_value(3, rx);
+      st.lRy = axis_value(4, ry);
       st.lRz = axis_value(5, stick(AXIS_RIGHT_TRIGGER));
 
       static const int kButtonMap[kButtons] = {
@@ -880,7 +930,7 @@ static HRESULT WINAPI hooked_DirectInput8Create(HINSTANCE inst, DWORD version, R
    if (called_by_sdl(ret)) return hr;
    if (!g_controllerEnabled) return hr;
    IDirectInput8A* const real = (IDirectInput8A*)*out;
-   const bool sdl = sdl_start();
+   const bool sdl = sdl_start(real);
    if (sdl) *out = static_cast<IDirectInput8A*>(new DirectInputWrapper(real));
    if (s_layoutListener) s_layoutListener(sdl || xinput_attached(real));
    return hr;

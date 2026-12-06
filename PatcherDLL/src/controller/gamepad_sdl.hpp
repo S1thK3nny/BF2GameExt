@@ -34,5 +34,8 @@ bool gamepad_sdl_active();
 // Other DirectInput pads number their buttons however they like.
 void gamepad_set_layout_listener(void (*fn)(bool xbox));
 
+// Round deadzone for both sticks while in the menus (shell), 0..0.9. 0 = off.
+void gamepad_sdl_set_menu_deadzone(float dz);
+
 // Rumble the first pad, motors 0..65535. False when SDL pads are not in use.
 bool gamepad_sdl_rumble(uint16_t low, uint16_t high);
