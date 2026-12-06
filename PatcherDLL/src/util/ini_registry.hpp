@@ -74,6 +74,7 @@ inline constexpr IniEntry g_ini_registry[] = {
    // [Controller] — gamepad support
    INI_ENTRY("Controller", "Enabled", "1", "Enable gamepad / controller support"),
    INI_ENTRY("Controller", "Rumble",  "1", "Enable controller rumble / vibration"),
+   INI_ENTRY("Controller", "MenuStickDeadzone", "0.2", "Menus only: how far a stick must move before the cursor moves (0 to 0.9). Stops stick drift creeping the cursor to the screen edge, which scrolls the Galactic Conquest map. 0 = off"),
 
    // [AimAssist] — controller aim assist (Xbox-style, singleplayer only)
    INI_ENTRY("AimAssist", "Enabled",                 "0",   "Enable controller aim assist"),

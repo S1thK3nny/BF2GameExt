@@ -923,10 +923,12 @@ void controller_setup_bindings(uintptr_t exe_base)
    (void)exe_base;
    if (!s_profile || !pad_connected()) return;
 
-   // The engine ignores pads until this is set.
-   if (*(char*)(s_profile + kProfilePadOn) == 0) {
-      *(char*)(s_profile + kProfilePadOn) = 1;
-      if (s_applySettings) s_applySettings(s_profile, nullptr);
-      if (s_updateProfCrc) s_updateProfCrc(s_profile, nullptr);
-   }
+   // The engine ignores pads until this is set. The settings are applied every
+   // time, not only when the flag was off: a profile loaded since (campaign and
+   // conquest saves, a profile switch) can leave the live input state stale,
+   // which showed as pad actions dead for a whole match (lock-on, the hero
+   // prompt) until a rebind applied them again.
+   *(char*)(s_profile + kProfilePadOn) = 1;
+   if (s_applySettings) s_applySettings(s_profile, nullptr);
+   if (s_updateProfCrc) s_updateProfCrc(s_profile, nullptr);
 }

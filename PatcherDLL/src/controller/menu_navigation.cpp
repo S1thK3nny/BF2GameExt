@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "menu_navigation.hpp"
 #include "controller_support.hpp"
+#include "aim_assist.hpp"
 #include "gamepad_sdl.hpp"
 #include "core/game_addrs.hpp"
 #include "core/game_build.hpp"
@@ -298,6 +299,17 @@ static int __cdecl lua_pad_button(lua_State* L)
    return 1;
 }
 
+// GameExt_PadTime() -> seconds (performance counter, wrapped every 10000 s so a float keeps ms precision).
+// For the menu script's repeat-A filter (28 Nov 2026: on first launch one A reached the menus several times).
+static double now_seconds();
+static int __cdecl lua_pad_time(lua_State* L)
+{
+   const double t = now_seconds();
+   const double wrapped = t - 10000.0 * (double)(long long)(t / 10000.0);
+   g_lua.pushnumber(L, (float)wrapped);
+   return 1;
+}
+
 // GUIInputs for player 0: FLInputManager + 0x2D14 on all builds.
 constexpr uint32_t kGuiInputsOffset = 0x2D14;
 constexpr uint32_t kGuiProcessed    = 0x68;  // float[26]
@@ -370,6 +382,12 @@ static fn_lua_cfunction   s_origReadDataFile  = nullptr;
 static fn_lua_dobuffer    s_luaDoBuffer       = nullptr;
 static lua_State**        s_luaStatePtr       = nullptr;
 
+static int __cdecl lua_net_game(lua_State* L)
+{
+   aim_assist_set_net_game(g_lua.tonumber && g_lua.tonumber(L, 1) != 0.0f);
+   return 0;
+}
+
 static void run_pad_script(lua_State* L)
 {
    if (!L) return;
@@ -379,9 +397,11 @@ static void run_pad_script(lua_State* L)
    lua_register_func(L, "GameExt_PadMute", lua_pad_mute);
    lua_register_func(L, "GameExt_PadDir", lua_pad_dir);
    lua_register_func(L, "GameExt_PadButton", lua_pad_button);
+   lua_register_func(L, "GameExt_PadTime", lua_pad_time);
    lua_register_func(L, "GameExt_PadStick", lua_pad_stick);
    lua_register_func(L, "GameExt_PadAny", lua_pad_any);
    lua_register_func(L, "GameExt_MouseMoved", lua_mouse_moved);
+   lua_register_func(L, "GameExt_NetGame", lua_net_game);
    const int rc = s_luaDoBuffer(L, kShellPadLua, (unsigned int)(sizeof(kShellPadLua) - 1),
                                 "@BF2GameExt_menu_navigation");
    if (rc != 0)
@@ -400,7 +420,11 @@ static int __cdecl hooked_lua_read_data_file(lua_State* L)
    const char* name = (L && g_lua.tolstring) ? g_lua.tolstring(L, 1, nullptr) : nullptr;
    const bool ingame = name && _stricmp(name, "ingame.lvl") == 0;
    const int r = s_origReadDataFile(L);
-   if (ingame) run_pad_script(L);
+   if (ingame) {
+      // Mission start: apply the profile's pad settings again (see there).
+      controller_setup_bindings(0);
+      run_pad_script(L);
+   }
    return r;
 }
 
@@ -412,8 +436,9 @@ static int __cdecl hooked_lua_read_data_file(lua_State* L)
 // is placed inside the target's hotspot and Accept is held, so the engine's own
 // class, team and spawn logic runs unchanged.
 //
-// Up/down pick the class, left/right step through the spawn points on the map,
-// LB/RB switch team, A spawns.
+// Up/down pick the class. Right moves over to the map: from then on right/down
+// and up step through the spawn points and the class stays as it is, until
+// left goes back to the class list. LB/RB switch team, A spawns.
 // =============================================================================
 
 namespace spawn {
@@ -525,6 +550,70 @@ static void* next_post(uint8_t* self, int dir)
    return next == at ? nullptr : spots[next];
 }
 
+static bool point_in(void* hs, int& ox, int& oy);
+
+// Screen centre of a post icon, cached while the spawn screen stays open
+// (the icons do not move). Cleared when the screen is entered again.
+struct PostSpot { void* hs; int x, y; bool ok; };
+static PostSpot s_spotCache[spawn::kNumPosts * 2];
+static int      s_spotCacheN = 0;
+
+static bool spot_centre(void* hs, int& x, int& y)
+{
+   for (int i = 0; i < s_spotCacheN; ++i)
+      if (s_spotCache[i].hs == hs) { x = s_spotCache[i].x; y = s_spotCache[i].y; return s_spotCache[i].ok; }
+   PostSpot s = { hs, 0, 0, false };
+   s.ok = point_in(hs, s.x, s.y);
+   if (s_spotCacheN < (int)(sizeof(s_spotCache) / sizeof(s_spotCache[0]))) s_spotCache[s_spotCacheN++] = s;
+   x = s.x; y = s.y;
+   return s.ok;
+}
+
+// The post the team can spawn at that lies in direction (dx, dy) on screen from
+// the current one (y grows downwards), nearest first with a penalty for being
+// off the line. nullptr when there is none that way.
+static void* dir_post(uint8_t* self, int dx, int dy)
+{
+   uint8_t* map = spawn_map(self);
+   if (!map || !s_posts) return nullptr;
+   const int   team = *(int*)(self + s_teamOff);
+   const void* cur  = *(void**)(self + s_postOff);
+   void* spots[spawn::kNumPosts];
+   int n = 0, at = -1;
+   for (int i = 0; i < spawn::kNumPosts; ++i) {
+      uint8_t* rec = *(uint8_t**)(s_posts + i * spawn::kPostRecStride);
+      if (!rec) continue;
+      uint8_t* post = *(uint8_t**)(rec + spawn::kPostEntity);
+      if (!post || *(int*)(post + spawn::kEntityHandle) != *(int*)(rec + spawn::kPostHandle)) continue;
+      int postTeam = *(int*)(post + spawn::kEntityTeam) & 0xF;
+      if (postTeam & 8) postTeam -= 16;
+      if (postTeam != team) continue;
+      uint8_t* slot = map + spawn::kMapHotspots + i * spawn::kMapStride;
+      void* hs = *(void**)slot;
+      if (!hs || !((*(uint32_t*)(slot - 4) >> 8) & 1)) continue;
+      if (rec == cur) at = n;
+      spots[n++] = hs;
+   }
+   if (!n) return nullptr;
+   if (at < 0) return spots[0];
+   int cx, cy;
+   if (!spot_centre(spots[at], cx, cy)) return nullptr;
+   void* best = nullptr;
+   double bestScore = 1e30;
+   for (int i = 0; i < n; ++i) {
+      if (i == at) continue;
+      int x, y;
+      if (!spot_centre(spots[i], x, y)) continue;
+      const double vx = x - cx, vy = y - cy;
+      const double along = vx * dx + vy * dy;          // distance in the pressed direction
+      if (along <= 0.0) continue;
+      const double side = vx * dy - vy * dx;           // distance off that line
+      const double score = along + 2.0 * (side < 0 ? -side : side);
+      if (score < bestScore) { bestScore = score; best = spots[i]; }
+   }
+   return best;
+}
+
 // Any point the engine itself calls inside: the centroid of a pixel grid.
 static bool point_in(void* hs, int& ox, int& oy)
 {
@@ -561,8 +650,10 @@ static bool click(uint8_t* self, void* hs, bool padAccept)
 
 static void __fastcall hooked_update_input(uint8_t* self, void* /*edx*/)
 {
-   static Repeat up, down, left, right, lb, rb;
+   static Repeat up, down, left, right, lb, rb, back;
    static double lastCall = 0.0;
+   static bool   mapMode  = false;
+   static bool   eatB     = false;   // B that left the map: hidden from the screen until released
 
    const double now = now_seconds();
    const bool dUp    = pad(eCONTROLLERINPUT_HAT0_UP)    >= 0.5f || pad(eCONTROLLERINPUT_Y_NEG) >= 0.5f;
@@ -571,20 +662,57 @@ static void __fastcall hooked_update_input(uint8_t* self, void* /*edx*/)
    const bool dRight = pad(eCONTROLLERINPUT_HAT0_RIGHT) >= 0.5f || pad(eCONTROLLERINPUT_X_POS) >= 0.5f;
    const bool dLB    = s_xboxPad && pad(eCONTROLLERINPUT_BUTTON4) >= 0.5f;
    const bool dRB    = s_xboxPad && pad(eCONTROLLERINPUT_BUTTON5) >= 0.5f;
+   const bool dB     = s_xboxPad && pad(eCONTROLLERINPUT_BUTTON1) >= 0.5f;
 
    // Re-entering the screen: anything still held from before is not a press.
    if (now - lastCall > 0.25) {
       up.held = dUp; down.held = dDown; left.held = dLeft; right.held = dRight;
-      lb.held = dLB; rb.held = dRB;
+      lb.held = dLB; rb.held = dRB; back.held = dB;
       up.next = down.next = left.next = right.next = now + 0.4;
+      mapMode = false;
+      s_spotCacheN = 0;   // the map may be laid out differently this time
    }
    lastCall = now;
 
    const bool goUp = fire(up, dUp, now), goDown = fire(down, dDown, now);
    const bool goTeam = fire(lb, dLB, now, false) | fire(rb, dRB, now, false);
    const bool goPrev = fire(left, dLeft, now), goNext = fire(right, dRight, now);
+   const bool goBack = fire(back, dB, now, false);
    const bool canSwitch = *(int*)(self + spawn::kMode) != spawn::kModeChangeClass;
    // The stock rows make the first four buttons Accept.
+   if (!canSwitch) mapMode = false;
+   if (eatB) {
+      if (dB) ((float*)(s_gui + kGuiProcessed))[eGUIINPUT_Back] = 0.0f;
+      else eatB = false;
+   }
+
+   // On the map (Xbox-layout pads): the d-pad/left stick moves to the post that
+   // way on screen, B goes back to the class list. The B press is spent so the
+   // screen does not also see it as Back. Other pads keep Left = back, since
+   // their B is one of the Accept buttons.
+   if (mapMode && s_xboxPad) {
+      float* gui = (float*)(s_gui + kGuiProcessed);
+      if (goBack) {
+         mapMode = false;
+         eatB = true;
+         gui[eGUIINPUT_Back] = 0.0f;
+         s_origUpdateInput(self);
+         return;
+      }
+      void* t = nullptr;
+      if (goUp)        t = dir_post(self, 0, -1);
+      else if (goDown) t = dir_post(self, 0, 1);
+      else if (goPrev) t = dir_post(self, -1, 0);
+      else if (goNext) t = dir_post(self, 1, 0);
+      const bool padAcc = ((float*)(s_gui + kGuiProcessed))[eGUIINPUT_Accept] >= 0.125f
+                          && pad(eCONTROLLERINPUT_BUTTON0) >= 0.5f;
+      if (padAcc) t = hotspot(elem(self, spawn::kAcceptBox));
+      else if (goTeam && canSwitch)
+         t = hotspot(elem(self, spawn::kSideIcons + (*(int*)(self + s_teamOff) & 1) * 4));
+      if (!(t && click(self, t, padAcc)))
+         s_origUpdateInput(self);
+      return;
+   }
    bool padButton = pad(eCONTROLLERINPUT_BUTTON0) >= 0.5f;
    for (int b = eCONTROLLERINPUT_BUTTON1; b <= eCONTROLLERINPUT_BUTTON3 && !s_xboxPad; ++b)
       padButton = padButton || pad(b) >= 0.5f;
@@ -593,12 +721,22 @@ static void __fastcall hooked_update_input(uint8_t* self, void* /*edx*/)
    void* target = nullptr;
    if (padAccept)
       target = hotspot(elem(self, spawn::kAcceptBox));
-   else if (goUp || goDown)
-      target = hotspot(next_slot(self, goUp ? -1 : 1));
    else if (goTeam && canSwitch)
       target = hotspot(elem(self, spawn::kSideIcons + (*(int*)(self + s_teamOff) & 1) * 4));
-   else if ((goPrev || goNext) && canSwitch)
-      target = next_post(self, goNext ? 1 : -1);
+   else if (mapMode) {
+      if (goPrev)
+         mapMode = false;
+      else if (goNext || goDown)
+         target = next_post(self, 1);
+      else if (goUp)
+         target = next_post(self, -1);
+   }
+   else if (goUp || goDown)
+      target = hotspot(next_slot(self, goUp ? -1 : 1));
+   else if (goNext && canSwitch) {
+      mapMode = true;
+      target = next_post(self, 1);
+   }
 
    if (!(target && click(self, target, padAccept)))
       s_origUpdateInput(self);

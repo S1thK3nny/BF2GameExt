@@ -3,9 +3,11 @@
 static const char kShellPadLua[] =
 R"LUA(
 -- BF2GameExt: gamepad navigation for the PC menus.
+if (GameExt_NetGame and ScriptCB_InNetGame) then GameExt_NetGame((ScriptCB_InNetGame() and 1) or 0) end
 if (GameExt_PadUI) then return end
 if ((type(ifs_login) ~= "table") and (type(ifs_pausemenu) ~= "table")) then return end
 GameExt_PadUI = 1
+
 
 local SKIP_TABS = { _tab_mini = 1, _tab_quit = 1, }
 local layoutCache = {}
@@ -280,10 +282,23 @@ end
 local function St(this)
 	local st = S[this]
 	if (not st) then
-		st = { pos = {}, }
+		st = { pos = {}, ptag = {}, }
 		S[this] = st
 	end
 	return st
+end
+
+-- The focused item of a zone. A zone with links remembers it by tag: its
+-- items come and go as buttons dim and undim, so an index would drift.
+local function CurItem(st, z, items)
+	local t = z.links and st.ptag[st.zone]
+	if (t) then
+		local i
+		for i = 1, table.getn(items) do
+			if (items[i].tag == t) then return items[i] end
+		end
+	end
+	return items[st.pos[st.zone] or 1]
 end
 
 local function Unfocus(st)
@@ -340,7 +355,19 @@ local function Focus(this, cfg, st)
 	local n = table.getn(items)
 	if (n < 1) then return end
 	local p = st.pos[st.zone]
-	if (not p) then
+	if (z.links) then
+		p = nil
+		local i
+		for i = 1, n do
+			if (items[i].tag == st.ptag[st.zone]) then p = i end
+		end
+		if (not p) then
+			for i = 1, n do
+				if (items[i].tag == z.default) then p = i end
+			end
+		end
+		if (not p) then p = 1 end
+	elseif (not p) then
 		p = 1
 		local i
 		for i = 1, n do
@@ -349,6 +376,7 @@ local function Focus(this, cfg, st)
 	end
 	if (p > n) then p = n end
 	st.pos[st.zone] = p
+	if (z.links) then st.ptag[st.zone] = items[p].tag end
 	FocusObj(this, st, items[p].obj, items[p].tag)
 end
 
@@ -385,6 +413,7 @@ local function StartZone(this, cfg, st)
 			for p = 1, table.getn(items) do
 				if (items[p].tag == hoverTag) then
 					st.pos[i] = p
+					st.ptag[i] = hoverTag
 					return i
 				end
 			end
@@ -414,6 +443,13 @@ end
 
 local function MoveZone(this, cfg, st, dir)
 	local n = table.getn(cfg.zones)
+	local from = st.zone
+	-- A zone may act on the way out to the right (the map list picks the map under the cursor).
+	local fz = cfg.zones[from]
+	if (fz and fz.leave and (dir > 0)) then
+		local ok, err = pcall(fz.leave, this, fz)
+		if (not ok) then print("GameExt pad: " .. tostring(err)) end
+	end
 	local z = st.zone
 	local i
 	for i = 1, n do
@@ -422,6 +458,11 @@ local function MoveZone(this, cfg, st, dir)
 		local count = ZoneCount(this, cfg.zones[z])
 		if (count > 0) then
 			st.zone = z
+			if (cfg.zones[z].links) then
+				-- Never a stale item: the zone's own entry for where we came from, else its default.
+				st.pos[z] = nil
+				st.ptag[z] = cfg.zones[z].enter and cfg.zones[z].enter[from]
+			end
 			-- Spilling up/down lands on the near edge of the next zone.
 			if (cfg.spill and (Inner(cfg, cfg.zones[z]) == cfg.cross)) then
 				if (dir > 0) then st.pos[z] = 1 else st.pos[z] = count end
@@ -432,6 +473,20 @@ local function MoveZone(this, cfg, st, dir)
 		end
 	end
 	return nil
+end
+
+-- A zone's own way out past its last (down) or first (up) item.
+local function JumpZone(this, cfg, st, target)
+	if ((not target) or (not cfg.zones[target]) or (ZoneCount(this, cfg.zones[target]) < 1)) then return nil end
+	st.zone = target
+	-- Land on the zone's default every time, not the last item used there.
+	if (cfg.zones[target].default) then
+		st.pos[target] = nil
+		st.ptag[target] = nil
+	end
+	sound("shell_select_change")
+	Focus(this, cfg, st)
+	return 1
 end
 
 local function MoveList(this, z, dir)
@@ -446,6 +501,72 @@ local function MoveList(this, z, dir)
 	if (layout.SelectedIdx == before) then return nil end
 	if (z.moved) then z.moved(this, lb, contents, layout) end
 	return 1
+end
+
+-- Jump to a zone and land on the item with this tag; tag "last" lands on the
+-- last entry of a list. Returns nil, and changes nothing, when it can't.
+local function Land(this, cfg, st, target, tag)
+	local z = cfg.zones[target]
+	if ((not z) or (ZoneCount(this, z) < 1)) then return nil end
+	if (z.kind == "list") then
+		if (tag == "last") then
+			local lb, contents, layout = ZoneList(this, z)
+			local n = table.getn(contents)
+			local i
+			for i = 1, n do
+				if (layout.SelectedIdx >= n) then break end
+				if (not MoveList(this, z, 1)) then break end
+			end
+		end
+	else
+		local items = ZoneItems(this, z)
+		local p = nil
+		local i
+		for i = 1, table.getn(items) do
+			if (items[i].tag == tag) then p = i end
+		end
+		if (not p) then return nil end
+		st.pos[target] = p
+		st.ptag[target] = tag
+	end
+	st.zone = target
+	sound("shell_select_change")
+	Focus(this, cfg, st)
+	return 1
+end
+
+-- A grid zone with links: z.links[tag] = { left = , right = , up = , down = }.
+-- A target is { "tag", "tag2" } (the first present one) or { zone } or
+-- { zone, "tag" / "last" }. No target: the press does nothing.
+local function GridLink(this, cfg, st, z, ln, axis, dir)
+	local name
+	if (axis == "h") then
+		if (dir < 0) then name = "left" else name = "right" end
+	elseif (dir < 0) then
+		name = "up"
+	else
+		name = "down"
+	end
+	local to = ln[name]
+	if (not to) then return nil end
+	if (type(to[1]) == "number") then
+		if (to[2]) then return Land(this, cfg, st, to[1], to[2]) end
+		return JumpZone(this, cfg, st, to[1])
+	end
+	local items = ZoneItems(this, z)
+	local i, j
+	for j = 1, table.getn(to) do
+		for i = 1, table.getn(items) do
+			if (items[i].tag == to[j]) then
+				st.pos[st.zone] = i
+				st.ptag[st.zone] = to[j]
+				sound("shell_select_change")
+				Focus(this, cfg, st)
+				return 1
+			end
+		end
+	end
+	return nil
 end
 
 local function MoveIn(this, cfg, st, dir)
@@ -468,8 +589,11 @@ end
 -- A grid zone moves to the nearest item on screen in that direction.
 local function MoveGrid(this, cfg, st, z, axis, dir)
 	local items = ZoneItems(this, z)
-	local cur = items[st.pos[st.zone] or 1]
+	local cur = CurItem(st, z, items)
 	if (not cur) then return nil end
+	-- Items listed in z.hOnly are reached sideways only; up/down neither enter nor leave them.
+	local hOnly = z.hOnly
+	if ((axis == "v") and hOnly and hOnly[cur.tag]) then return 1 end
 	local cx, cy = Center(cur.obj)
 	local best, bestCost = nil, nil
 	local i
@@ -481,6 +605,7 @@ local function MoveGrid(this, cfg, st, z, axis, dir)
 		elseif ((y - cy) * dir > 5) then
 			cost = (y - cy) * dir + 0.5 * math.abs(x - cx)
 		end
+		if ((axis == "v") and hOnly and hOnly[items[i].tag]) then cost = nil end
 		if (cost and ((not bestCost) or (cost < bestCost))) then
 			best = i
 			bestCost = cost
@@ -488,6 +613,7 @@ local function MoveGrid(this, cfg, st, z, axis, dir)
 	end
 	if (not best) then return nil end
 	st.pos[st.zone] = best
+	st.ptag[st.zone] = items[best].tag
 	sound("shell_select_change")
 	Focus(this, cfg, st)
 	return 1
@@ -569,12 +695,30 @@ local function Nav(this, cfg, axis, dir)
 		return 1
 	end
 	if (z.kind == "grid") then
-		if ((not MoveGrid(this, cfg, st, z, axis, dir)) and (axis == cfg.cross)) then MoveZone(this, cfg, st, dir) end
+		if (z.links) then
+			local cur = CurItem(st, z, ZoneItems(this, z))
+			local ln = cur and z.links[cur.tag]
+			if (ln) then
+				GridLink(this, cfg, st, z, ln, axis, dir)
+				return 1
+			end
+		end
+		if (not MoveGrid(this, cfg, st, z, axis, dir)) then
+			if (axis == cfg.cross) then
+				MoveZone(this, cfg, st, dir)
+			elseif (dir < 0) then
+				JumpZone(this, cfg, st, z.up)
+			end
+		end
 		return 1
 	end
 	if (axis == Inner(cfg, z)) then
-		if ((not MoveIn(this, cfg, st, dir)) and cfg.spill and (axis == cfg.cross)) then
-			MoveZone(this, cfg, st, dir)
+		if (not MoveIn(this, cfg, st, dir)) then
+			if (cfg.spill and (axis == cfg.cross)) then
+				MoveZone(this, cfg, st, dir)
+			elseif (dir > 0) then
+				if (not (z.downtag and Land(this, cfg, st, z.down, z.downtag))) then JumpZone(this, cfg, st, z.down) end
+			end
 		end
 	elseif (axis == cfg.cross) then
 		MoveZone(this, cfg, st, dir)
@@ -602,7 +746,7 @@ local function Accept(this, cfg, st)
 		return
 	end
 	local items = ZoneItems(this, z)
-	local item = items[st.pos[st.zone] or 1]
+	local item = CurItem(st, z, items)
 	if (not item) then return end
 	if (z.kind == "form") then
 		FormAdjust(item, 1, 1)
@@ -620,6 +764,54 @@ end
 -- The pad's own button, not the right mouse button, which is Misc too.
 local function PadDown(n)
 	return GameExt_PadButton and (GameExt_PadButton(n) == 1)
+end
+
+-- 28 Nov 2026 (Seb: one tap of A gave two maps and two sounds; after a match it stopped): on first
+-- launch the exe handed one A press to the menus several times in a row. A pad Accept that comes
+-- less than 0.2 s after the previous one is a repeat and is dropped; the window moves on with each
+-- repeat, so a whole burst is dropped. Mouse and keyboard (A not down) are never filtered.
+local lastPadAccept = -100
+local inPadAccept = nil
+-- 2 Dec 2026: a screen's own Enter calling its Input_Accept is code, not a pad repeat. The stock GC
+-- battle-mode screen skips itself that way when a planet has one mode; the filter dropped it (gap 0.000 s
+-- while A was still down) and the mode list showed with every button and no title.
+local inScreenEnter = 0
+local function PadRepeat()
+	if ((not GameExt_PadTime) or bypass or (not PadDown(0))) then return nil end
+	local t = GameExt_PadTime()
+	local d = t - lastPadAccept
+	lastPadAccept = t
+	if ((d >= 0) and (d < 0.2)) then
+		print("GameExt pad: repeat A ignored after " .. string.format("%.3f", d) .. " s")
+		return 1
+	end
+	return nil
+end
+-- Wraps a screen's Input_Accept; stacked wrappers only check once per press.
+local function FilterRepeat(fn)
+	if (not fn) then return fn end
+	return function(this, j)
+		if (inPadAccept or (inScreenEnter > 0)) then return fn(this, j) end
+		if (PadRepeat()) then return end
+		inPadAccept = 1
+		local ok, r = pcall(fn, this, j)
+		inPadAccept = nil
+		if (not ok) then print("GameExt pad: " .. tostring(r)) return end
+		return r
+	end
+end
+-- Wraps a filtered screen's Enter so an Input_Accept made from inside it passes the filter.
+local function EnterAccepts(scr)
+	if ((type(scr) ~= "table") or (not scr.Enter) or scr.gePadEnterAccepts) then return end
+	scr.gePadEnterAccepts = 1
+	local origEnter = scr.Enter
+	scr.Enter = function(this, bFwd)
+		inScreenEnter = inScreenEnter + 1
+		local ok, r = pcall(origEnter, this, bFwd)
+		inScreenEnter = inScreenEnter - 1
+		if (not ok) then print("GameExt pad: " .. tostring(r)) return end
+		return r
+	end
 end
 
 local function Shortcut(scr, name, tag, n)
@@ -665,6 +857,8 @@ local function Attach(scr, cfg)
 		if (PadActive(this)) then return Accept(this, cfg, S[this]) end
 		if (orig.Input_Accept) then return orig.Input_Accept(this, a) end
 	end
+	scr.Input_Accept = FilterRepeat(scr.Input_Accept)
+	EnterAccepts(scr)
 	scr.Input_Back = function(this, a)
 		local st = S[this]
 		if (PadActive(this)) then
@@ -772,6 +966,18 @@ local function MapMoved(this, lb, contents, layout)
 	end
 end
 
+-- Right from the map list: the map under the cursor becomes the selected one, as if A was
+-- pressed, so Mode/Era/Add Maps act on it. A map that is already selected (Select All, X picks)
+-- is left alone so a multi-selection survives.
+local function MapLeave(this, z)
+	local lb, contents, layout = ZoneList(this, z)
+	if (not lb) then return end
+	local idx = layout.SelectedIdx
+	if (idx and contents[idx] and (not contents[idx].bSelected)) then
+		ListClick(this, lb, contents, layout)
+	end
+end
+
 local loggedItems = {}
 
 -- Every visible tagged widget directly inside a container.
@@ -805,10 +1011,11 @@ local function MissionSelectLayout()
 		misc2 = "Launch",
 		zones = {
 			{ kind = "row", row = "_Tabs2", },
-			{ kind = "list", accept = ListClick, select = ListCtrlClick, moved = MapMoved,
+			-- Up from the top map does nothing. Down past the last map lands on Select All.
+			{ kind = "list", accept = ListClick, select = ListCtrlClick, moved = MapMoved, leave = MapLeave, down = 5, downtag = "_select_all",
 				list = function(this) return this.MapListbox, missionselect_listbox_contents, ifs_mspc_MapList_layout end, },
-			-- Modes sit above the eras in one column.
-			{ kind = "items", items = function(this)
+			-- Modes sit above the eras in one column. Down past the last era goes to the buttons.
+			{ kind = "items", down = 5, items = function(this)
 				local out = {}
 				local boxes = this.mode_checkbox
 				local i
@@ -821,9 +1028,28 @@ local function MissionSelectLayout()
 				EraItems(this, out)
 				return out
 			end, },
-			{ kind = "list", accept = ListClick, select = ListCtrlClick,
+			{ kind = "list", accept = ListClick, select = ListCtrlClick, down = 5, downtag = "_map_remove",
 				list = function(this) return this.PlayListbox, gPickedMapList, ifs_mspc_PlayList_layout end, },
-			{ kind = "grid", default = "_map_add", items = function(this) return ChildItems(this, this.map_buttons) end, },
+			-- Add Maps stays in the grid while dimmed, so Down from the eras always lands on it.
+			-- Explicit moves, not geometry. Up from Add Maps goes to the eras, from Select All to the
+			-- last map, from Remove to the last playlist entry. The orange arrows (_up_btn, _down_btn)
+			-- are reached with Right from Remove only. Coming in from the playlist lands on Remove.
+			{ kind = "grid", up = 3, default = "_map_add", enter = { [4] = "_map_remove", },
+				hOnly = { _up_btn = 1, _down_btn = 1, },
+				links = {
+					_select_all = { up = { 2, "last", }, right = { "_map_add", }, down = { "Launch", }, },
+					_map_add = { up = { 3, }, left = { "_select_all", }, right = { "_map_remove", }, down = { "Launch", }, },
+					_map_remove = { up = { 4, "last", }, left = { "_map_add", }, right = { "_up_btn", }, down = { "_map_remove_all", }, },
+					_up_btn = { left = { "_map_remove", }, right = { "_down_btn", }, },
+					_down_btn = { left = { "_up_btn", }, },
+					Launch = { up = { "_map_add", }, right = { "_map_remove_all", }, },
+					_map_remove_all = { up = { "_map_remove", }, left = { "Launch", }, },
+				}, items = function(this)
+				local out = ChildItems(this, this.map_buttons)
+				local add = this.map_buttons and FindTag(this.map_buttons, "_map_add", 0, {})
+				if (add and add.bDimmed and vis(add)) then table.insert(out, { tag = "_map_add", obj = add, }) end
+				return out
+			end, },
 		},
 	}
 end
@@ -1000,6 +1226,7 @@ if (Form_CreateVertical) then
 end
 )LUA"
 R"LUA(
+do -- piece scope: the game's Lua allows only 100 locals per chunk
 ---------------------------------------------------------------------------
 -- Face-button shortcuts: X and Y press a button by tag, the first of the
 -- candidates the screen shows.
@@ -1128,6 +1355,8 @@ local function GCScreen(scr, endTurn)
 			gcAccepting = nil
 			if (not ok) then print("GameExt pad: " .. tostring(err)) end
 		end
+		scr.Input_Accept = FilterRepeat(scr.Input_Accept)
+		EnterAccepts(scr)
 	end
 	if (not endTurn) then return end
 	if (type(ifs_freeform_tab_layout) == "table") then TrigTabs[scr] = "_Tabs" end
@@ -1185,5 +1414,408 @@ if ((type(ifs_freeform_main) == "table") and GameExt_PadStick) then
 			if (origUpdate) then return origUpdate(this, fDt) end
 		end
 	end
+end
+
+end
+)LUA"
+R"LUA(
+do -- piece scope: the game's Lua allows only 100 locals per chunk
+---------------------------------------------------------------------------
+-- BottomBar: the d-pad reaches a screen's own bottom button bar (the vanilla
+-- Back / Accept / Delete ... buttons, which the PC build only lets the mouse
+-- press). Down past the content highlights the bar, Left/Right pick a button,
+-- A presses it, Up returns to the content.
+-- It only acts through the callbacks of the screens it is attached to, so
+-- only while that menu screen is the open one (and no popup is up). In-game
+-- d-pad bindings never go through it.
+--   opts.tags       button tags, left to right
+--   opts.items      or function(this) -> { { tag =, obj = }, ... }
+--   opts.default    tag highlighted first (else the first button)
+--   opts.state      function(this): read before and after the screen's own
+--                   Down; the bar is entered when it did not change (lists)
+--   opts.edge       or function(this): true when Down would wrap
+--                   (neither: Down always enters the bar)
+--   opts.keep       leave this.CurButton on the content while on the bar
+--   opts.press      function(this, f) -> the tag to press instead of f.tag
+--   opts.listAccept A with nothing highlighted presses this tag (lists)
+--   opts.restore    function(this) once Up has put the content highlight back
+--   opts.dpad       also take Input_DPad* (console-style screens)
+--   opts.startOnBar the bar's default button is highlighted when the screen opens
+---------------------------------------------------------------------------
+local barFocus = {}
+
+local function PadDir()
+	return GameExt_PadDir and (GameExt_PadDir() == 1)
+end
+
+local function BarItems(this, opts)
+	local list = opts.items and opts.items(this)
+	local out = {}
+	local i
+	if (not list) then
+		list = {}
+		for i = 1, table.getn(opts.tags) do
+			table.insert(list, { tag = opts.tags[i], obj = FindTag(this, opts.tags[i], 0, {}), })
+		end
+	end
+	for i = 1, table.getn(list) do
+		local b = list[i]
+		if (b.obj and vis(b.obj) and (not b.obj.bDimmed)) then table.insert(out, b) end
+	end
+	return out
+end
+
+-- Drop the bar highlight, leaving no CurButton or gCurHiliteButton behind.
+local function BarUnfocus(this)
+	local f = barFocus[this]
+	if (not f) then return end
+	barFocus[this] = nil
+	IFButton_fnSelect(f.obj, nil)
+	if (gCurHiliteButton == f.obj) then gCurHiliteButton = nil end
+	if (f.keep) then return end
+	if (this.CurButton == f.tag) then this.CurButton = nil end
+	if (gCurScreenTable and (gCurScreenTable.CurButton == f.tag)) then gCurScreenTable.CurButton = nil end
+end
+
+-- The bar focus, unless the mouse or the screen moved the highlight since.
+local function BarValid(this)
+	local f = barFocus[this]
+	if (f and (gCurHiliteButton ~= f.obj)) then
+		barFocus[this] = nil
+		return nil
+	end
+	return f
+end
+
+local function BarFocus(this, opts, idx, saved)
+	local items = BarItems(this, opts)
+	local n = table.getn(items)
+	if (n < 1) then return nil end
+	if (idx < 1) then idx = 1 end
+	if (idx > n) then idx = n end
+	BarUnfocus(this)
+	ClearMouse()
+	if (opts.keep) then
+		if (gCurHiliteButton) then IFButton_fnSelect(gCurHiliteButton, nil) end
+		gCurHiliteButton = items[idx].obj
+		IFButton_fnSelect(items[idx].obj, 1)
+	else
+		SetCurButtonTable(items[idx].obj)
+	end
+	barFocus[this] = { idx = idx, tag = items[idx].tag, obj = items[idx].obj, saved = saved, keep = opts.keep, }
+	sound("shell_select_change")
+	return 1
+end
+
+local function BarEnter(this, opts)
+	local items = BarItems(this, opts)
+	local n = table.getn(items)
+	if (n < 1) then return nil end
+	local d, i = 1, nil
+	local saved = this.CurButton
+	for i = 1, n do
+		if (items[i].tag == opts.default) then d = i end
+		if (items[i].tag == saved) then saved = nil end
+	end
+	return BarFocus(this, opts, d, saved)
+end
+
+local function BarMove(this, opts, d)
+	local f = barFocus[this]
+	local items = BarItems(this, opts)
+	local cur = f.idx
+	local i
+	for i = 1, table.getn(items) do
+		if (items[i].tag == f.tag) then cur = i end
+	end
+	local nxt = cur + d
+	if ((nxt < 1) or (nxt > table.getn(items))) then return end
+	BarFocus(this, opts, nxt, f.saved)
+end
+
+local function BarLeave(this, opts)
+	local f = barFocus[this]
+	local tag = f.saved
+	if (f.keep) then tag = this.CurButton end
+	BarUnfocus(this)
+	sound("shell_select_change")
+	if (tag and this.buttons and this.buttons[tag]) then
+		SetCurButton(tag, this)
+		if (opts.restore) then opts.restore(this) end
+	end
+end
+
+local function BarPress(this, opts)
+	local f = barFocus[this]
+	local tag = f.tag
+	if (opts.press) then tag = opts.press(this, f) or tag end
+	BarUnfocus(this)
+	Activate(this, tag)
+end
+
+local function BarLive(this)
+	if (gCurPopup or gCurEditbox or bypass) then return nil end
+	if (gCurScreenTable and (gCurScreenTable ~= this)) then return nil end
+	return PadDir()
+end
+
+local function BarAttach(scr, opts)
+	if (type(scr) ~= "table") then return end
+	local origDown = scr.Input_GeneralDown
+	scr.Input_GeneralDown = function(this, j)
+		if (BarLive(this)) then
+			if (BarValid(this)) then return end
+			if (opts.state) then
+				local before = opts.state(this)
+				if (origDown) then origDown(this, j) end
+				if (opts.state(this) == before) then BarEnter(this, opts) end
+				return
+			end
+			if (opts.edge) then
+				if (opts.edge(this) and BarEnter(this, opts)) then return end
+			elseif (BarEnter(this, opts)) then
+				return
+			end
+		end
+		if (origDown) then return origDown(this, j) end
+	end
+	local origUp = scr.Input_GeneralUp
+	scr.Input_GeneralUp = function(this, j)
+		if ((not gCurPopup) and BarValid(this)) then
+			BarLeave(this, opts)
+			return
+		end
+		if (origUp) then return origUp(this, j) end
+	end
+	local origLeft, origRight = scr.Input_GeneralLeft, scr.Input_GeneralRight
+	scr.Input_GeneralLeft = function(this, j)
+		if ((not gCurPopup) and BarValid(this)) then
+			BarMove(this, opts, -1)
+			return
+		end
+		if (origLeft) then return origLeft(this, j) end
+	end
+	scr.Input_GeneralRight = function(this, j)
+		if ((not gCurPopup) and BarValid(this)) then
+			BarMove(this, opts, 1)
+			return
+		end
+		if (origRight) then return origRight(this, j) end
+	end
+	local origAccept = scr.Input_Accept
+	if (origAccept) then
+		scr.Input_Accept = function(this, j)
+			if (PadDown(0) and (not bypass) and (not gCurPopup) and BarValid(this)) then
+				BarPress(this, opts)
+				return
+			end
+			if (opts.listAccept and PadDown(0) and (not bypass) and (not gCurPopup) and (not this.CurButton)) then
+				gMouseListBox = nil
+				this.CurButton = opts.listAccept
+				local ok, err = pcall(origAccept, this, j)
+				this.CurButton = nil
+				if (not ok) then print("GameExt pad: " .. tostring(err)) end
+				return
+			end
+			return origAccept(this, j)
+		end
+		scr.Input_Accept = FilterRepeat(scr.Input_Accept)
+		EnterAccepts(scr)
+	end
+	local origBack = scr.Input_Back
+	if (origBack) then
+		scr.Input_Back = function(this, j)
+			BarUnfocus(this)
+			return origBack(this, j)
+		end
+	end
+	local origEnter = scr.Enter
+	if (origEnter) then
+		scr.Enter = function(this, bFwd)
+			BarUnfocus(this)
+			local r = origEnter(this, bFwd)
+			if (opts.startOnBar and (not gCurPopup)) then BarEnter(this, opts) end
+			return r
+		end
+	end
+	if (opts.dpad) then
+		-- The d-pad also arrives as Input_DPad* here, and Down would leave the screen.
+		local function dp(name, enter)
+			local orig = scr[name]
+			scr[name] = function(this, j)
+				if ((not gCurPopup) and BarValid(this)) then return end
+				if (enter and BarLive(this) and (not opts.state) and BarEnter(this, opts)) then return end
+				if (orig) then return orig(this, j) end
+			end
+		end
+		dp("Input_DPadDown", 1)
+		dp("Input_DPadUp", nil)
+		dp("Input_DPadLeft", nil)
+		dp("Input_DPadRight", nil)
+	end
+end
+
+-- The next button Down would go to: the screen's own link_down chain, skipping
+-- hidden, dimmed and invisible buttons (what FollowButtonLink does).
+local function LinkNext(container, cur, dirStr)
+	local last = container[cur]
+	local nxt = nil
+	local keep = 1
+	local guard = 0
+	if (not last) then return cur end
+	while (keep and (guard < 40)) do
+		guard = guard + 1
+		keep = nil
+		nxt = last[dirStr]
+		if (nxt and container[nxt]) then
+			if ((nxt ~= cur) and (container[nxt].hidden or container[nxt].bDimmed or (not IFObj_fnGetVis(container[nxt])))) then
+				last = container[nxt]
+				keep = 1
+			end
+		else
+			return cur
+		end
+	end
+	return nxt or cur
+end
+
+-- True when Down from the current button would only wrap back to the top.
+-- 'order' lists the tags top to bottom: screens that went through DoPostDelete
+-- (Options > Audio, most option and stats screens) lose every button's x and y.
+local function LinkEdge(this, order)
+	local cur = this.CurButton
+	if (gMouseListBox or (not cur) or (not this.buttons) or (not this.buttons[cur])) then return nil end
+	local nxt = LinkNext(this.buttons, cur, "link_down")
+	if (nxt == cur) then return 1 end
+	if (order) then
+		local ic, inx, i = nil, nil, nil
+		for i = 1, table.getn(order) do
+			if (order[i] == cur) then ic = i end
+			if (order[i] == nxt) then inx = i end
+		end
+		if (ic and inx) then return inx <= ic end
+	end
+	local yn, yc = this.buttons[nxt].y, this.buttons[cur].y
+	if (yn and yc) then return yn < yc end
+	return nil
+end
+
+---------------------------------------------------------------------------
+-- Where it is attached.
+-- Galactic Conquest: the bar is this.action (ifs_freeform_main), buttons
+-- _back, _help, _next (End Turn / Skip), _accept, left to right. The galaxy
+-- map (ifs_freeform_fleet) keeps the d-pad for planets, so it is left out.
+---------------------------------------------------------------------------
+local GC_BAR = { "_back", "_help", "_next", "_accept", }
+BarAttach(ifs_freeform_battle_card, { tags = { "_next", "_accept", }, default = "_accept", })
+BarAttach(ifs_freeform_battle, { tags = { "_back", "_accept", }, default = "_accept", })
+-- Its Accept picks the mode of this.CurButton, so the bar presses the mode that was highlighted.
+BarAttach(ifs_freeform_battle_mode, { tags = { "_accept", }, default = "_accept", keep = 1, edge = LinkEdge,
+	press = function(this, f) return this.CurButton end, })
+BarAttach(ifs_freeform_purchase_tech, { tags = GC_BAR, default = "_accept", })
+BarAttach(ifs_freeform_purchase_unit, { tags = GC_BAR, default = "_accept", })
+BarAttach(ifs_freeform_purchase_fleet, { tags = { "_back", "_next", "_accept", }, default = "_accept", dpad = 1, })
+BarAttach(ifs_freeform_summary, { tags = { "_back", "_help", "_accept", }, default = "_accept", })
+BarAttach(ifs_freeform_result, { tags = { "_accept", }, default = "_accept", })
+
+-- Load / Save Game: up/down pick the save, A on a save is Load (or Save).
+-- Down past the last save highlights the bottom buttons (Load/Save first).
+BarAttach(ifs_freeform_load, { tags = { "_back", "delete", "accept", }, default = "accept", listAccept = "accept",
+	state = function(this)
+		local l = ifs_freeform_load_listbox_layout
+		return l and l.SelectedIdx
+	end, })
+BarAttach(ifs_campaign_load, { tags = { "_back", "delete", "accept", }, default = "accept", listAccept = "accept",
+	state = function(this)
+		local l = ifs_campaign_load_listbox_layout
+		return l and l.SelectedIdx
+	end, })
+
+-- Campaign tab (Training / Rise of the Empire): Down past the last button
+-- reaches Back.
+BarAttach(ifs_sp_briefing, { tags = { "_back", }, edge = function(this) return LinkEdge(this, { "training", "rise", }) end, })
+-- Campaign mission list: the mission dropdown, then Back / Accept.
+if (Form_CreateVertical and (type(ifs_sp_campaign_list) == "table")) then
+	Attach(ifs_sp_campaign_list, FormLayout(function(this) return { FormOf(this.mainForm) } end, { "_back", "_accept", }))
+end
+
+-- Campaign planet screens (Attack / Bypass Space, the bonus cards): the same
+-- bar as conquest. A with nothing highlighted is the accept button.
+BarAttach(ifs_campaign_battle, { tags = GC_BAR, default = "_accept", listAccept = "_accept", })
+BarAttach(ifs_campaign_battle_card, { tags = GC_BAR, default = "_accept", listAccept = "_accept", })
+
+-- Team stats after a match: Done is highlighted when it opens (2 Dec 2026, Seb:
+-- scrolling the whole list to reach Done). Up goes to the player list, up/down
+-- walk it, Down past its end comes back to Done / Personal Stats.
+BarAttach(ifs_teamstats, { default = "quit", startOnBar = 1,
+	state = function(this)
+		local l, r = teamstats_listbox_layoutL, teamstats_listbox_layoutR
+		return (l and l.SelectedIdx) or (r and r.SelectedIdx)
+	end,
+	items = function(this)
+		return { { tag = "quit", obj = this.quit, }, { tag = "details", obj = this.buttonNextPage, }, }
+	end, })
+
+-- Yes/No style popups can lock input to the controller number of the last
+-- save, which on PC can leave the pad out (campaign Quit). Every pad stays live.
+do
+local function AnyPad(p, pname)
+	if ((type(p) ~= "table") or (not p.fnActivate) or (not ScriptCB_SetHotController)) then return end
+	local orig = p.fnActivate
+	p.fnActivate = function(this, vis)
+		local r = orig(this, vis)
+		if (vis and this.iOnlyJoystick) then
+			print("GameExt pad: popup " .. pname .. " was locked to controller " .. tostring(this.iOnlyJoystick))
+			ScriptCB_SetHotController(nil)
+		end
+		return r
+	end
+end
+AnyPad(Popup_YesNo, "YesNo")
+AnyPad(Popup_YesNo_Large, "YesNo_Large")
+AnyPad(Popup_AB, "AB")
+AnyPad(Popup_LoadSave2, "LoadSave2")
+end
+
+-- Options > Audio (shell and pause menu). Its link chain wraps from the last
+-- row to the first, so Down from the last visible row goes to Cancel / Reset /
+-- Accept instead. The "reset" tag is also a hidden list row, so the three
+-- buttons are taken by name.
+-- Audio row order lives in the closure: the game's Lua allows only 100 locals per chunk.
+BarAttach(ifs_opt_sound, { default = "_ok", edge = function(this) return LinkEdge(this, { "master", "music", "sfx", "voice", "battlevoice", "output", "bassmang", "mixconfig", "effects", "reset", }) end,
+	items = function(this)
+		return { { tag = "_back", obj = this.cancelbutton, }, { tag = "reset", obj = this.resetbutton, },
+			{ tag = "_ok", obj = this.donebutton, }, }
+	end,
+	restore = function(this)
+		local cur = this.CurButton
+		if (cur and this.sliders and this.sliders[cur] and ifs_opt_sound_fnIsASlider and ifs_opt_sound_fnIsASlider(cur)) then
+			HSlider_fnSetAlpha(this.sliders[cur], 1.0)
+		end
+	end, })
+
+-- Bonus / Units: the PC build gives B nothing there, the way back is the Move
+-- tab (what LT/RT do from Bonus). B takes that tab. Only the pad's B, and the
+-- bonus screen keeps B for refunding a card that is being placed.
+do -- own scope: the game's Lua allows only 100 locals per chunk
+local function BoardBack(scr)
+	if (type(scr) ~= "table") then return end
+	local orig = scr.Input_Back
+	scr.Input_Back = function(this, j)
+		if (PadDown(1) and (not gCurPopup) and (not bypass) and (gCurScreenTable == this)) then
+			local placing = ifs_purchase_tech_focus_using and (this.focus == ifs_purchase_tech_focus_using)
+			local tabs = this._Tabs
+			if ((not placing) and tabs and RowUsable(tabs, "_tab_fleet")) then
+				BarUnfocus(this)
+				Activate(this, "_tab_fleet")
+				return
+			end
+		end
+		if (orig) then return orig(this, j) end
+	end
+end
+BoardBack(ifs_freeform_purchase_tech)
+BoardBack(ifs_freeform_purchase_unit)
+end
 end
 )LUA";

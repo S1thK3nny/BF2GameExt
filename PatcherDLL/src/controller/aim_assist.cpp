@@ -41,6 +41,9 @@
 // Off unless the INI opts in. The tuning values below stay at their console
 // defaults, so [AimAssist] Enabled=1 on its own gives the Xbox feel.
 static bool  s_aimAssistEnabled = false;
+static bool  s_netGame = false;
+
+void aim_assist_set_net_game(bool on) { s_netGame = on; }
 static float s_coneAngle = 30.0f;   // degrees — fallback when weapon has no AutoAimSize
 static float s_trackingDeadZone = 0.5f;    // multiplier for weapon AutoAimSize (Xbox: 0.5)
 static float s_frictionStrength = 3.0f;    // directional friction scale (Xbox: 3.0)
@@ -428,7 +431,7 @@ static void __fastcall hooked_PCUpdate(void* thisPtr, void* /*edx*/, float dt)
     uintptr_t ctrl = *(uintptr_t*)((char*)thisPtr + OFF_PC_OWNER);
 
     // Base guards
-    if (!s_aimAssistEnabled || !g_controllerEnabled || !is_pad_aiming() || !ctrl) {
+    if (!s_aimAssistEnabled || s_netGame || !g_controllerEnabled || !is_pad_aiming() || !ctrl) {
         // Handed over to the mouse: let go of the target the assist held.
         if (s_padAiming && ctrl && s_prevLockedEntity)
             clear_locked_target(ctrl);

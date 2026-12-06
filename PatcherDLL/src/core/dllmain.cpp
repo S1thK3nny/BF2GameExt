@@ -324,6 +324,7 @@ static void install_patches_impl(uintptr_t exe_base, const char* ini_path)
       g_targetBarLatchSeconds = cfg.get_float("Features", "TargetBarLatchSeconds", 0.5f);
       g_controllerEnabled = cfg.get_bool("Controller", "Enabled", true);
       g_rumbleEnabled = g_controllerEnabled && cfg.get_bool("Controller", "Rumble", true);
+      gamepad_sdl_set_menu_deadzone(cfg.get_float("Controller", "MenuStickDeadzone", 0.2f));
       disableDeadBody     = cfg.get_bool("Features", "DisableDeadBodyShooting", true);
       deadBodyAllFactions = cfg.get_bool("Features", "DeadBodyShootingAllFactions", false);
       aim_assist_load_config(ini_path);
