@@ -379,6 +379,45 @@
     <ClInclude Include="src\util\ini_state.hpp">
       <Filter>util</Filter>
     </ClInclude>
+    <ClInclude Include="src\render\hud_sub_pixel.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\hud_true_widescreen.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\hud_true_widescreen_core.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\hud_relative_units.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\hud_relative_units_core.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\hud_editor_properties.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\hud_team_texture.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\render\hud_world_markers_core.hpp">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="src\game\Battlefront2\Source\CameraManager.h">
+      <Filter>game\Battlefront2\Source</Filter>
+    </ClInclude>
+    <ClInclude Include="src\game\Battlefront2\Source\RedCamera.h">
+      <Filter>game\Battlefront2\Source</Filter>
+    </ClInclude>
+    <ClInclude Include="src\game\Battlefront2\Source\CollisionObject.h">
+      <Filter>game\Battlefront2\Source</Filter>
+    </ClInclude>
+    <ClInclude Include="src\game\Battlefront2\Source\EntitySoldier.h">
+      <Filter>game\Battlefront2\Source</Filter>
+    </ClInclude>
+    <ClInclude Include="src\game\Battlefront2\Source\GameObjectClass.h">
+      <Filter>game\Battlefront2\Source</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\core\pch.cpp">
@@ -665,6 +704,21 @@
     </ClCompile>
     <ClCompile Include="src\controller\aim_assist.cpp">
       <Filter>controller</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\hud_sub_pixel.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\hud_true_widescreen.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\hud_relative_units.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\hud_editor_properties.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="src\render\hud_team_texture.cpp">
+      <Filter>render</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>

@@ -55,6 +55,10 @@ are munged but never applied, which is why their `player2.*` / `player3.*` event
 have no counterpart in the engine's event registry (see [Built-in event
 catalogue](#built-in-event-catalogue)).
 
+GameExt adds a fourth `FileInfo` line, `TrueWidescreen(1)`, which changes how a file is
+laid out and drawn on a wide screen, not whether it loads; see
+[Wide screens](#wide-screens-built-2026-10-05-renderhud_true_widescreencpp).
+
 ---
 
 ## Object model
@@ -432,6 +436,9 @@ Bool    reinforcementsDisable
 Texture texture                 Bool  textureDisable     Float  bleedRate
 ```
 
+Stock sends `texture` only in 1-flag and 2-flag CTF; see
+[Team icons in every mode](#team-icons-in-every-mode-built-2026-10-15).
+
 Per statistic (5 iterations, `%s` filled from a name table):
 
 ```
@@ -448,6 +455,9 @@ The engine-side mirror of this list is the `HUD::PlayerEvents` struct (796 bytes
 ---
 
 ## Consumers: which element reads which event
+
+Every property each class reads, events included, with its reader's address, is
+catalogued in [HUDElementProperties.md](HUDElementProperties.md).
 
 | `.hud` key | Class | Handler |
 |---|---|---|
@@ -594,6 +604,9 @@ with `HudEventSend` doing `FindByHashID(PblHash(name))`, a type check against
 `EventClass::GetType`, and a stack `HudEvent` + `Send`. That is roughly 60 lines in
 `lua_funcs.cpp` plus the address table entries.
 
+Load order, the stock Lua HUD calls, multiplayer and a design are in
+[Lua and the HUD](#lua-and-the-hud-researched-2026-09-28).
+
 Caveat worth stating up front: **HUD events are client-side presentation only.**
 `GameEvents::Update` reads the local player's state and fires locally. A Lua-driven
 HUD event fires on whichever machine runs the script, so in multiplayer it is
@@ -627,6 +640,141 @@ binding on the shipped modtools build should be re-checked rather than taken fro
 Phantom.
 
 The editor writes its output to `GameData\Data\` (or the VirtualStore redirect).
+
+### Controls and what the panel shows (read in Phantom, 2026-10-08)
+
+Groundwork for the editor ideas on the ROADMAP. `Editor::GetControlValue` (P `005EF7D0`)
+reads gamepad-style controls straight off the keyboard (DirectInput scan codes):
+
+| Control | Key | In the editor |
+|---|---|---|
+| left stick | arrows | step through elements, properties or a value's first two numbers |
+| right stick | numpad 4, 6, 8, 2 | a value's third and fourth numbers |
+| R1 / L1 | Page Up / Home | go in a level (element → property → value) / back out |
+| L2 | End | toggles a display flag (`Editor` +1817 bit 1) |
+| R2 | Page Down | the safe-area frame |
+| Select | Insert | save (`Manager::Write`) |
+| Start | Delete | |
+
+Nothing on screen lists them. `Editor::Update` (P `005F05C0`, M `0068FAC0`) picks elements
+one by one from a flat list (`NextElement`/`PrevElement`), and changes a value by
+`GetFloatStep` (P `005EF910`: the seconds the key has been held, at most 100) times the
+property's own step, so a tap barely moves it and holding speeds up; nothing types a
+value. It applies the value through the element's `SetProperty` and reads it back with
+`GetProperty`. `Editor::PropertyString` (P `005F0060`) prints floats with `%f` but
+vectors with `%.2f`. `Element::GetProperty` (P `005F3800`) answers `Position` with the
+drawable's local translation, in pixels, so the panel shows pixels while the file is
+written in the element's relative mode.
+
+`EditOnly(1)` (PblHash `0xCA0B9CCB`, `Element` +E0 bit 3 on Phantom, +FC on modtools)
+makes `UpdateEnableState` (P `005F5C00`) add the element to `gScreenGroupEdit` (P
+`00B274C4`) instead of `gScreenGroup`. `Manager::Load`, `ToggleAllDisplay` and
+`PauseMenu::_SetPaused` enable those groups only while `gScreenGroupEditEnabled`
+(P `00A91C60`) is set, and nothing in the editor touches it. The draw detour only lays
+out pieces under `gHudViewPorts`, so an opted-in file's `EditOnly` element is not laid
+out yet.
+
+### How it saves a file (read on modtools, 2026-10-07)
+
+`HUD::Manager::Write` (M `006B88D0`) walks every item in `HUD::Item`'s list, in the
+order they were made. Each `FileInfo` in `gConfigFiles` it reaches opens
+`data\<its name>.hud`, and from then on every item whose write flag is on (+18 bit 0,
+vtable +10) is written through `Item::Write` (vtable +0C, M `006B61D0`): the indent,
+`Kind("name")` with the kind taken from the item's factory, `{`, the item's own
+`WriteData` (vtable +28) one level in, and `}`. `HUD::Item`'s constructor turns the flag
+on (M `006B6FDC`); `ViewPort::Read` turns it off for each item it reads (M `006BDDFB`),
+and `ViewPort::WriteData` (M `006BD560`) writes those items itself, whatever their
+flag. Bars, maps and multiline texts turn it off for the items they make for
+themselves. The writers every `WriteData` uses are the indent writer (M `006B5A20`,
+thiscall(count) on the file, RET 4) and the format writer (M `006B5A50`,
+cdecl(file, format, ...)). A `WriteData` writes an item from its live state, and only
+the properties its class reads.
+
+GameExt's own lines go through the same writers:
+
+- **`TrueWidescreen(1)`**: `ConfigFile::WriteData` (M `006B8090`) is followed by the line
+  for a `FileInfo` that read it (`render/hud_true_widescreen.cpp`).
+- **`TransformNumberMath`, `TransformNumberLerp`, `TransformNumberCompare`**: these are
+  `TransformNumberVector3` items with GameExt's own factory, whose name gives the header.
+  The stock `WriteData` would write `TransformNumberType`'s lines (`InputFactor`,
+  `EventInputFactor` from the second input, `WrapInput`, then `EventInput` and
+  `EventOutput`), which these kinds turn down, so the item vtable's +28 is GameExt's
+  writer: each property the transform accepted, kept as it was read, in that order
+  (`render/hud_number_math.cpp`). With the writers found the stock flag check stays;
+  before, the flag check returned false, so the editor dropped a transform at the top of
+  a file and wrote the stock lines for one inside a `ViewPort`.
+- **`FillFrom`**: `ElementBarBitmap::WriteData` writes a bar from its live state, which
+  `FillFrom` changed (below). Its detour hands the stock writer the bar as the stock setup
+  left it, adds the line, and puts the bar back (`render/hud_bar_fill_from.cpp`). The
+  editor's panel reads and changes a bar through its `GetProperty` (vtable +18, M
+  `00695490`) and `SetProperty` (+14, M `006952F0`), thiscall(PblHash, value pointer) →
+  bool, RET 8, which hand what they do not know (`BitmapRect`'s size, `TexCoords`, the
+  alignments) on to the bitmap's. Both work on the live bar too, so on a `FillFrom` bar
+  each is handed the bar as the file has it. A change is kept as the file's new state,
+  with the bar's own `SetValue` held off it while the change is made (the `ScaleTexture`
+  and `ScaleSize` branches call it), and `FillFrom` is laid out again from it, filled to
+  the bar's value by GameExt itself: `SetValue` does nothing for an unchanged value
+  (M `006960B5`).
+
+`ElementBarBitmap::WriteData` (M `00695B10`, the bar vtable's +28, thiscall(PblFile*,
+int), RET 8) writes `TexCoords` with U1 from `mBarU1` (+480), the `ScaleRect` and
+`ScaleTexture` flags (+484), `FlashyScale` (+470) and the two fade times (+474, +478),
+then widens the rectangle to `mBarWidth` (+47C) through `SetRect` (+4C) while the bitmap
+base writes `BitmapRect`, and narrows it again. `FillFrom("Right")` stores the bar end
+for end, with its own U span and the fade times swapped; the vertical modes clear both
+flag bits and lay the rectangle out per value. So GameExt keeps each `FillFrom` bar's
+rectangle, coordinates, width, U span, fade times and flags from before it changed
+them, for this writer and the panel.
+
+`tests/hud_number_math_abi_tests.py` and `tests/hud_bar_fill_from_abi_tests.py` check all
+of these on modtools.
+
+### GameExt's properties in the panel (built 2026-10-09)
+
+The panel lists an element's properties from its `Item::Factory` (`render/hud_editor_properties.cpp`).
+On modtools a factory keeps its property list's terminator at +4 (`PropertyGetFirst`,
+M `006B6A50`), its type's PblHash at +8 and its node on the list of factories at +C;
+that list's terminator is M `00AD87BC` (`FindByHashID`, M `006B6AE0`). A property is
+`{ next, Data* }` on a singly linked list closed by the terminator, and `Data` is
+`{ name, PblHash, type, enum names, min, max, ... }`, 0x3C bytes, type 2 an enum
+(`Property::Init` for an enum, M `006B6810`). Phantom has the same layout.
+
+For each property, `Editor::PropertyString` (M `0068E3B0`, P `005F0060`) asks the
+selected element's `GetProperty` (vtable +18) and shows nothing if it says no; it then
+switches on the type (jump table M `0068E6D0`), and names an enum's value with
+`PropertyTranslateEnum` (+1C). The edit line (`DisplayProperty`) prints the same string.
+Changing a value calls `SetProperty` (+14), then `GetProperty`. Every element type ends
+up in `Element`'s three for a property it does not know: `GetProperty` (M `006932E0`,
+five callers, each returning its answer or jumping to it), `SetProperty` (M `006946B0`,
+six) and `PropertyTranslateEnum` (M `00692670`, jumped to by the bitmap, group and text
+types with the hash put back). All three are thiscall(hash, value), RET 8.
+
+- **The lists.** `HUD::Manager::Open` (M `006B8A00`) makes the factories and calls
+  `GameEvents::Open` last, after them and `gEditor`, so GameExt's hook on that (in
+  `target_bar_latch.cpp`) links the properties in: first off any list still holding
+  them, then at the end of each. `ScreenAnchor` goes on every factory, since any element
+  can be a piece, and `FillFrom` on `BarBitmap`'s and `ProceduralBarBitmap`'s. A freed
+  factory's own properties unlink themselves by walking the list round, through
+  GameExt's nodes, which sit in the DLL.
+- **The names.** A detour on `Element::PropertyTranslateEnum` names both enums:
+  `ScreenAnchor` 0 `None`, 1 `Left`, then 0.05 steps with 11 `Center` and 21 `Right`;
+  `FillFrom` `Left`, `Right`, `Bottom`, `Top`.
+- **`ScreenAnchor`.** Detours on `Element::GetProperty` and `SetProperty`
+  (`render/hud_true_widescreen.cpp`) answer for a placed piece that is not a `Target`,
+  and say no elsewhere, which hides the line. A change sets or clears the piece's
+  anchor (a name for the three edges) and places the piece again at once, with the rule
+  a load uses.
+- **`FillFrom`.** The bar's own `GetProperty` and `SetProperty` detours
+  (`render/hud_bar_fill_from.cpp`) answer for every bar. A switch lays the bar out
+  again from the state the file has, kept for a `FillFrom` bar; a stock bar gives it
+  back from what it draws, since the stock fill moves only the right edge and U1 and
+  the bar keeps the full width and U1 (+47C, +480). `Left` restores the stock fill.
+
+The editor only ever lists elements (`Element::GetFirst`/`GetNext`), so `FileInfo` lines
+and transforms cannot be offered. Stepping past the last line shown on a non-piece lands
+on the hidden `ScreenAnchor` for one press. `tests/hud_editor_properties_abi_tests.py`
+checks the lists, the layout, the panel's line and the order the HUD opens in;
+`tests/hud_true_widescreen_abi_tests.py` the two `Element` detours. Modtools only.
 
 ### It is still live on retail
 
@@ -1127,7 +1275,8 @@ silhouette extrema, POI icons or perspective scaling are involved.
 - **Pixel alignment:** snap the anchor to framebuffer pixels using live screen
   dimensions, with the safe-area limits rounded inward. This does not rewrite
   bitmap sizes/child offsets, so it does not guarantee every child edge is an
-  integer pixel when the HUD author uses fractional dimensions.
+  integer pixel when the HUD author uses fractional dimensions. Skipped while
+  `HudSubPixel` is on; see [Pixel snapping](#pixel-snapping-built-2026-09-29).
 - **Death fade:** `tick_after` reads bounds only from a valid, living focus. Death
   or an expired handle retains that channel's last live world-bounds snapshot,
   fixing its top-centre anchor in the world instead of on the screen. Every tick
@@ -1185,7 +1334,9 @@ event of ours.
 not work in the current build and requested reference-style selection retention.
 The healthbar module no longer hooks `Damageable::ApplyDamage`, depends on
 `IsMyEnemy`, or runs an extra LOS ray. Aim assist's independent damage hook is
-untouched. This does not copy the reference game's hybrid autoaim producer.
+untouched. (Since 2026-10-11 it casts one ray when the engine has picked nothing,
+to find the unit under the crosshair; see below. It adds a pick and never gates
+one.) This does not copy the reference game's hybrid autoaim producer.
 
 Per channel, before lending, call the same Controllable primary-vtable methods as
 native `UpdateWeaponEvents`: slot `+0x3C` with channel -> index; if nonnegative,
@@ -1295,6 +1446,60 @@ and the engine's pick shows from the next tick. The state machine is
 `target_bar_selection::Pair`, tested in `tests/target_bar_selection_tests.cpp`; the
 chain is audited on all three builds by `tests/target_bar_selection_abi_tests.py`.
 The user confirmed it in play on 2026-09-27, together with the unpinned positioning.
+
+**The unit under the crosshair (built 2026-10-11).** The user reported that a unit
+partly behind cover keeps its bar hidden even with the crosshair on it.
+`PlayerController::Update` (modtools `0x0059B460`, Steam `0x0061A2B0`, GOG
+`0x0061B320`) keeps or takes a target only if `CollisionManager::RayTest`, from
+`mAimStart` to the point `GetTargetPoint` gives for the body `GetTargetBodyID` chose,
+pulled back toward the eye by the target's radius, clears mask `0x90` (statics and
+terrain), ignoring the player and the target. One blocked ray to one point drops the
+target, however much of it is in view.
+
+When neither `Weapon::mTarget` nor `mReticuleTarget[channel]` holds a target, the
+latch now asks the crosshair: one `CollisionManager::RayHit` (`engine_ray_hit`, shared
+with the barrel fire origin) along the line `barrel_fire_origin` aims shots on
+(`mEyePoint` in unzoomed first person, else `mAimStart`, along `mEyeDir`), out to
+`WeaponClass::mExtremeRange`, the reach of the engine's own search. The mask is
+`0xBA`: what that search finds (`COLL_SOFT`, `COLL_RIGID`, `COLL_STATIC`,
+`COLL_ATTACHED`) and `COLL_TERRAIN` to stop at the ground; items and water are left
+out. The ray ignores the player's controlled object and its soldier. The first thing
+hit decides. `CollisionObject::GetGameObject` (vptr `+0x38`) is null for terrain,
+props, doors and other plain geometry, and then nothing is picked. A GameObject must
+pass the engine's own candidate tests:
+
+- alive with health (the bars' own rule, in place of the engine's alive test);
+- `GameObject::mIsTargetable`, `+0x238` bit 0;
+- `IsVisibleToMe(player)`, primary vptr `+0x94`: true except for a trap, to the side
+  that triggers it;
+- not `IsNotTargetableByPlayer` (`GameObjectClass` flags byte `+0x36C` on modtools,
+  `+0x328` on Steam and GOG, bit 4; ODF hash `0x1B2D820B`);
+- not a soldier with `m_uiInvisibilityAlpha` above 0 (`+0x753` on modtools, `+0x743`
+  on Steam and GOG). The engine refuses only a cloaked enemy; GameExt refuses any, so
+  it needs no `GetAffiliationToMe`, and the engine's own pick still shows a cloaked
+  friend.
+
+A rider of the player's own vehicle, which the engine also skips, joins the ray's
+exclude list and the ray goes again. The unit found stands in for the engine's pick:
+the rider pair resolves it, and it is lent into the empty reticule slot for
+`HUD::GameEvents::Update` only, like the hold, so aim assist, lock-on and firing never
+see it. The HUD's own target filter (`mbHideHealthBar`, bit 5 of the same flags byte)
+still applies, and an accepted pick refreshes the hold as an engine pick does.
+
+| | modtools | Steam | GOG |
+|---|---|---|---|
+| `Weapon::mClass` (`+0x64`) read | `0x0059C230` | `0x0061AF34` | `0x0061BFA4` |
+| `WeaponClass::mExtremeRange` (`+0xF0`), the search's range | `0x0059C38F` | `0x0061B087` | `0x0061C0F7` |
+| `mIsTargetable` test | `0x0059C800` | `0x0061B63F` | `0x0061C6AF` |
+| `IsVisibleToMe` call | `0x0059C816` | `0x0061B654` | `0x0061C6C4` |
+| `GameObject::IsVisibleToMe`: `MOV AL,1` / `RET 4` | `0x0055F830` | `0x00535A50` | `0x005367C0` |
+| `IsNotTargetableByPlayer` test | `0x0059C834` | `0x0061B677` | `0x0061C6E7` |
+| `IsNotTargetableByPlayer` set by `SetProperty` | `0x00561246` | `0x005368BF` | `0x0053762F` |
+| `m_uiInvisibilityAlpha` test | `0x0059C857` | `0x0061B69B` | `0x0061C70B` |
+| `RayCallback`: exclude list against GetGameObject | `0x00429E00` | `0x0045F070` | `0x0045F070` |
+
+`tests/target_bar_selection_abi_tests.py` checks each of these, and 19 mutants of the
+offsets and of its expectations all fail it. Not yet tried in play.
 
 **The user confirmed the revised positioning works better in play.** That is not
 confirmation across every build or an online session. The always-on revision passed
@@ -1501,6 +1706,113 @@ the production installer guards and address table and compares them with all
 three PEs (including Modtools vtable JMP thunks). Actual game execution is still
 required to validate loading/rendering; see the [HUD testing checklist](HUDAuthoring.md#testing-and-verification).
 
+### TransformNumberLerp
+
+Built 2026-09-28 on the same adapter: a second factory, `TransformNumberLerp`, with
+its own copy of the Vector3 factory vtable whose CreateItem marks the sidecar as a
+lerp. Everything else (shell, vtable overrides, activation, publication, teardown)
+is shared with Math.
+
+A lerp has three event inputs (the 0..1 input, A and B) and the shell has two
+handlers: +1C carries `EventInput` and +40 `EventInputA`. `EventInputB` binds a
+20-byte `EventHandler` inside the sidecar through the same `Item::ReadEvent`, with
+the same callback and context. `ReadEvent` registers any handler the caller passes;
+it does not care where the handler lives.
+
+The native destructor unregisters only +1C and +40, so the wrapper unlinks the third
+handler first. `EventClass::UnregisterEventHandler` (Phantom `0060F870`) and
+`EventHandler`'s destructor (Modtools `006AD6B0`, Steam `0055DB70`, GOG `0055E8F0`,
+called by TransformNumber's destructor on +40) are the same unlink: node `{next,
+prev}` at +08, `next->prev = prev` at `next + 4`, `prev->next = next`, both only when
+next and prev are set. The destructors do not clear `mClass` (+10); the wrapper
+does. `tests/hud_number_math_abi_tests.py` checks those instruction bytes on all three
+builds, so a build with a different handler layout fails the audit.
+
+`InputRange` ends that name events bind two more sidecar handlers the same way.
+`Item::ReadEvent` (Phantom `00617E30`) reads only argument 0: it checks that the
+argument is a string offset, filters and hashes that name, finds the class and
+registers the handler. So the reader hands it a one-argument copy of the property
+holding just that end's name, and the native lookup, filtering and warnings all
+apply unchanged.
+
+`TransformNumberCompare`, built 2026-09-28, is a third factory on the same
+adapter. Its optional `EventOutputTrue` and `EventOutputFalse` are Bool classes
+(type 1) created like the Float output, sent with data 1 only when the result
+changes, and never repeated by `OutputIsAlpha`: `EventEnable` restarts an
+element's fade each time it fires.
+
+Time comes from `QueryPerformanceCounter` between `hud_number_math_update` calls,
+capped at 0.1 s. Modtools passes `UpdateFloat` a dt, but Steam and GOG dropped it
+(`UpdateVoid`), so every build measures its own for the same behaviour.
+
+### `EventAlpha` lasts one frame (read on modtools, 2026-09-28)
+
+`EventAlpha` is a group property only: the one reader that takes its hash
+(`0x41B355C1`) outside ColorBlend is the group base's `ReadData` (modtools
+`00699FA0`), which binds it to a handler at +130. Phantom has no group alpha;
+its `ElementGroupBase_data` puts `mEventRotation` at +130, which modtools moved
+to +144. The callback (modtools `0069A6E0`) takes a Float, multiplies it by 255
+and stores the byte straight into the group's `RedInterfaceElement` colour
+alpha, `mElement` (+B0) → `m_color` (+2C) byte +2F.
+
+`Element::Update` (modtools `006920F0`, called for every enabled element each
+frame) eases `m_color` toward the element's own colour and then always writes
+that alpha byte as `fader × mAlpha × 255`, `mAlpha` being the authored `Alpha`
+(+AC). So an `EventAlpha` value survives only until the next update. For the
+stock reticule fade to hold, `player1.reticule.alpha` must be re-sent every frame;
+its sender has not been traced. A GameExt transform re-sends only with
+`OutputIsAlpha(1)`, which `hud_number_math_update` honours after the element
+updates of that frame, because GameEvents::Update runs later. Without it, a
+lerp's fade shows while its value is still moving and snaps back once it settles.
+
+`PropagateAlpha` (`0x09B602B0`, a stock key the stock HUDs use throughout, already
+read by Phantom's group reader `005FC510`) sets bit 0 of the group's render
+element at +84. The per-element render (modtools `00816FA0`) passes its colour into
+the element's render, modulated channel by channel with the colour it is handed
+(`a × b / 255`, `004D0ED0`). With the flag, a group's alpha reaches the elements
+inside it. Without it, a group still tints its children's RGB. Every property of
+every element class is in [HUDElementProperties.md](HUDElementProperties.md).
+
+### ConfigMunge and trailing comments (tested 2026-09-28)
+
+`ConfigMunge` drops a whole-line `//` comment but keeps one that follows a
+property on the same line: every token after the `)` becomes one more argument.
+Unquoted words are hashed like names, numbers stay floats, and quoted text stays a
+string. `RiseTime(0.15) // fade out` arrives as `0.15, hash("//"), hash("fade"),
+hash("out")`. The `//` token is always `0xA2D266E3`, even straight after the `)`,
+so `Data::arguments()` ends the list there. `//fade`, with no space, is a single
+hashed word and cannot be told from an argument. Native readers read their fixed
+count and ignore the rest, which is why stock files never noticed.
+
+Unquoted `true` and `false` are hashed too (`0x4DB211E5`, `0x0B069958`, any
+case), and `PblConfig::Data::GetBoolArg` (Phantom `005F3570`) only tests the
+argument against `0.0`, so a stock flag written `false` reads as on.
+`Data::flag()` recognises both words.
+
+## Unit and weapon state events (2026-09-28)
+
+`player1.unit.state.*` and `player1.weaponN.state.*` are Float flags published by
+`render/hud_class_icons.cpp` beside the icon events, from the same reads plus:
+
+- **Soldier `mState`** at `Controllable + g_soldier->mState`, the value the stance
+  already reads (SoldierState: 3 SPRINT, 4 JUMP, 5 ROLL, 6 JET_JUMP, 7 JET_HOVER,
+  8 FALL, 9 to 13 the thrown and knocked-down states, 19 SLIDE).
+  `EntitySoldier::EnterControllable` (Phantom `0056DA20`) deactivates the soldier and
+  sets the Character's vehicle without touching `mState`, so the flags are read
+  only while `Character::mVehicle` (+14C) and `mRemote` (+150) are both empty.
+- **`Weapon::mState`** at +B0 on every build (WeaponState: 1 FIRE, 2 FIRE2, 3 CHARGE,
+  4 RELOAD, 5 OVERHEAT). Melee weapons reuse FIRE for an attack, RELOAD for a block
+  and OVERHEAT for the recovery after a swing, so a weapon whose `IsMelee` (primary
+  vtable slot 21, as `controller/aim_assist.cpp` calls it) is true maps RELOAD to
+  blocking and reports no reload, charge or overheat.
+- **`Weapon::mLastFireTime`**, stored by `SignalFire`: Modtools +11C
+  (`0061C8EF: 89 8E 1C 01 00 00`), Steam +F8 (`006796A5: F3 0F 11 8E F8 00 00 00`),
+  GOG +F8 (`0067A745`, same bytes). A change on the same weapon is a shot; a change
+  of weapon is not. A melee swing also passes through `SignalFire`.
+
+`tests/hud_class_icons_abi_tests.py` checks the store sites, the `+B0` constant and
+the shared IsMelee slot on all three builds.
+
 ## Bitmap sizing: `BitmapRect` (read on Phantom, 2026-09-26)
 
 A bitmap's size comes only from `BitmapRect`, never from its texture.
@@ -1623,6 +1935,784 @@ anchored edge stays, the other moves, and V is cropped to match (or not, if
 same audit. The recorded bars are forgotten when `GameEvents::Open` runs for a new HUD;
 a record left by a freed bar is inert, because only a bar with both flag bits clear is
 laid out and a stock bar keeps bit 1 on by default.
+
+## World markers and distances (researched 2026-09-28)
+
+Addresses are Phantom (P) unless a build is named: M modtools, S Steam, G GOG.
+Nothing here is built.
+
+### The stock `Target` element already draws 3D markers
+
+`Target("player1target")` is in the stock `1playerhud.hud` (line 1491; `PC\` variant
+line 1389). It draws the GameObjects `LockOnManager` tracks, with off-screen edge
+arrows:
+
+- **Common targets**, a global `sTargetCommon[32]` (M `00B306C8`, S `01EC7D50`,
+  G `01EC91F0`): script and objective markers and flags. Only
+  `TargetManager::AddMarker` (P `00773CA0`) adds them, through
+  `LockOnManager::AddTargetCommon` (P `0063A190`; M `00457360` cdecl; S `0057DA40`
+  fastcall, object in ECX and team mask in EDX; G `0057E7C0`), and only for an
+  **object** marker whose `showHudTarget` is set. Region markers never become 3D
+  targets. `AddMarker` is called by Lua `MapAddEntityMarker` (P `00655B50`), class
+  markers (`CheckObjectClassMarker`, P `007741D0`), replication
+  (`AloMapDisplayMarkers::Read`, P `0069ABE0`) and `TeamAssist`, which passes
+  `showHudTarget` false.
+- **Player targets**, `mTargetPlayer[64]` at `LockOnManager` +8: lock-on, attacker and
+  hint targets. `LockOnManager::sLockOnManagers[player]` is game_addrs
+  `lockon_mgr_array` (M `00B30698`, S `01E57400`, G `01E588B0`).
+- **Ranges.** Common targets: track 10000, min 100, max 10000 (`InitCommon`, P
+  `0063A870`, M `004546D0`, S `0057ACB0`). Player targets take the class's lock-on
+  min, max and track distances (+31C, +320, +324; defaults 100, 500, 200000;
+  `InitPlayer`, P `0063A8C0`).
+
+Each frame `LockOnManager::Update` (P `0063D0B0`, M `00457670`, S `0057B030`,
+G `0057BDB0`) calls `UpdateTargetVisibility` (P `0063D4D0`, M `00454B60`, S
+`0057B720`, G `0057C4A0`) per target:
+
+- **Anchor:** the collision-sphere centre; a soldier adds up × 0.4, or uses bone
+  `0x3483A489` if the model has it. Common targets are lifted by up × 1.3 m (the
+  `1.3f` stores at M `00454CD7`, S `0057B8AA`, G `0057C62A`; checked on M and S).
+- **Distance** is from the camera to the anchor, before the lift; a target beyond
+  its track distance is dropped.
+- **Occlusion:** `AIUtil::CanSeePosition` (P `00486740`, M `0058F4E0`), a ray test with
+  mask `0x9E` ignoring viewer and target, one ray per frame round-robin.
+- **Info flags** at +C: `0x02` on screen, `0x04` visible, `0x40` tracked, `0x80`
+  friendly, `0x10` locked, `0x08` attacker; +D bit 0 marks a flag.
+
+`LockOnManager::CalculateScreenCoordinates` (P `0063A2A0`, M `00453DF0`, S
+`0057B430`, G `0057C1B0`) places a target and pins it to the screen edge:
+
+1. Project through the camera's inverse matrix and
+   `TransformCameraPointToProjectionSpace`; behind the camera, negate x and y.
+2. `facing` = dot(view direction, direction to target). Except in flyers, if
+   `facing` < 0.2 and |y| > 0.3|x|, squash y toward 0.3|x|, so side and rear targets
+   slide to the left and right edges rather than the top and bottom.
+3. On screen if `facing` > 0 and |x| and |y| are within `mSafeZone` (+96C, on all
+   three builds); otherwise both are scaled by `mSafeZone / max(|x|, |y|)` onto that
+   square. `mSafeZone` is `s_screenFull.m_fSafeZoneWidth`, 0.9 on Phantom
+   (`RedRenderer::internalResetState`, P `0087FB30`); the shipping value is unverified.
+
+`Target::Update` (P `0060A360`, M `006A7FD0`, S `00558F30`, G `00559CA0`; the element's
+own Update is P `0060A0A0`, M `006A9170`, S `0055A340`, G `0055B0B0`) draws it at
+x = `ConvertXForWideScreen((x·0.5 + 0.5)·W)`, y = (y·0.5 + 0.5)·H, rotated by
+atan2(x, −y) off screen, scaled by `lerp(MinScale, MaxScale, clamp((d − min) /
+(max − min)))` (flyers and remote terminals use fixed 200 to 1700 m ranges). There is
+no distance fade: occluded targets swap to the "Behind" templates, which carry a lower
+`Alpha`. Common targets take the marker's colour and pulse, but the icon is always the
+template bitmap; the marker's texture is used only on the minimap.
+
+Stock single-player conquest already puts these markers on command posts:
+`ObjectiveConquest.lua` calls `MapAddEntityMarker(cp, self.icon, 4.0, self.teamATT,
+"YELLOW", true)` only when `multiplayerRules` is off (lines 264 to 303; checked).
+
+### Why command post markers should not reuse it
+
+Feeding posts in with data (`MapAddEntityMarker` on each post, which replicates to
+clients) is limited: GameObjects only, one bitmap for every objective, a static colour
+where the first marker's colour wins and nothing is relative to the viewer, no capture
+progress, 32 slots shared with every objective, and a fixed 100 to 10000 m scale range
+that barely shrinks on infantry maps. Feeding them from the DLL through
+`AddTargetCommon` would make the stock element draw an objective icon over every post
+in unmodified HUDs, and `RemoveMarker` (P `00774620`) removes common targets by object,
+so conquest removing its marker on capture would remove ours too.
+
+### The minimap
+
+- **Posts:** `TargetManager::AddPost` (P `00773F10`, from `CommandPost::Respawn` P
+  `004E23F0`) fills `gPost[16]` and sends `map.refreshPost`; `EventRefreshPost` (P
+  `005FF900`) takes the icon from the class's `MapTexture`; `UpdatePostIcons` (P
+  `00603470`) places it from the post object's translation. Lua
+  `MapHideCommandPosts` (P `00656060`) sends `map.hideCPs`.
+- **Markers:** `gMarkers[32]`, 40 bytes each (actor, region, team mask, texture hash,
+  scale, colour, `showHudTarget` +28, pulse scale, flash and pulse bits +36; array
+  pointer P `00C47A74`, M `00B47140`). Lua signature:
+  `MapAddEntityMarker(ent, icon, scale, team (0 = all), color, showHudTarget = true,
+  flashAlpha = true, pulseSize = true)`. `UpdateMarkerIcons` (P `00602980`) places a
+  marker at the sphere centre plus the smoothing offset, or at a region's centre
+  (`RedRegion` +30); a colour with alpha 0 means the viewer's team colour.
+- **Other stock world-space drawing:** command post holograms (`CommandPost::Attach`,
+  P `004DFF60`, at bone `0xD1E4CC7A`, never on a dedicated host), player name tags
+  (`NameDisplayThread`) and item countdowns (`ItemTimerDisplay`).
+
+### Distances the stock HUD shows
+
+- **`player1.lockOnDistance`** (`GameEvents::UpdateLockOn`, P `006148B0`, M `006B2720`,
+  S `00560520` fastcall, G `005612A0`): from the controlled object's translation
+  (remote, else vehicle, else soldier) to the locked object's (`LockOnManager` +928),
+  in world units, which the engine calls metres. Sent every HUD tick while locked,
+  **only** in an `EntityFlyer` or a remote-piloted `EntityBuildingArmed` (pilot type
+  +144 = 3), with the map closed; `PlayerEvents` +300 on M and S. The stock PC HUD
+  prints it in `player1lockon.distance` with `FloatFormat("%.0f")`. Infantry has no
+  distance at all.
+- **`missileLockDistance`** (Uint) is `Controllable::mEnemyLockedOnMeDistance`, every
+  tick while an enemy has a lock on you, flyers and turrets only (`UpdateMissleLock`,
+  P `00615080`).
+- **Name tags** (`NameDisplayThread::Update`, P `00678000`, M `0067F1E0`, S
+  `005AAA60`, G `005ABA10`): anchored at the origin plus radius × 1.2 up, hidden behind
+  the camera, no occlusion test, alpha 255 to 20 m (350 m for a named flyer pilot) then
+  335 − 4·d, gone by about 84 m. Always on in split-screen; in single-camera play only
+  online with `netShowNames` (M `00ADABCE`, S `007E8E50`). Item countdowns
+  (`ItemTimerDisplay::DisplayThread::Update`, P `00621720`, S `0056AC50`, G
+  `0056B9D0`) use the same 20 m fade.
+- **Printing:** `EventNumber` takes Int, Uint or Float; `FLT_MAX` prints nothing, or
+  `--` with `InfiniteDashes(1)` (key present on M and S).
+
+### Where a command post is
+
+- `CommandPost`: `mObject` +2C; `mPosition` +34, the translation cached at attach (M
+  `Attach` `0064B880`, write `0064B8B5`; the retail offset is inferred);
+  `mCaptureRegion` +80 (M `00591614`, S `0058FF0D`, G `00590EAD`) with its centre at
+  `RedRegion` +30. `AIUtil::GetCommandPostPos` (M `00591610`) uses the region centre,
+  else the object's translation.
+- The GameObject: matrix +F0, up row +100, translation +120; collision sphere +18 and
+  radius +24, or, when the pointer at +10 is set, at `stack + 0x40 + index·0x10` with
+  the index at +14 (read on M and S).
+- Neither `CommandPostClass_data` nor `GameObjectClass_data` has a HUD height. The stock
+  anchors: objective markers sphere centre + up × 1.3; name tags origin + radius × 1.2;
+  item countdowns sphere centre + radius × 1.2; the minimap the object origin.
+
+### Designs
+
+Items 1 and 2 were built on 2026-09-28: the distance in `render/target_bar_latch.cpp`,
+the markers in `render/hud_command_posts.cpp`, the placement in
+`render/hud_world_markers_core.hpp`. As built:
+
+- The anchor reads the sphere as the stock code does (+10 stack, +14 index, +18
+  centre; audited on all three builds with the 1.3 m lift), but lifts along the
+  object's matrix up row (+100) rather than the rendered matrix the stock virtual
+  returns, and skips the bone `0x3483A489` override. The two are the same for a
+  static post.
+- The safe square is the constant 0.9. The shipping builds' safe-zone value is still
+  unread.
+- Occlusion is not built.
+- The distance from what the player controls falls back to the camera while the player
+  is dead.
+- Positions are rounded to whole pixels unless `HudSubPixel` is on; see
+  [Pixel snapping](#pixel-snapping-built-2026-09-29).
+
+The designs as researched:
+
+1. **`player1.weaponN.target.distance`** (Float, metres). After the stock update, from
+   `gPlayerData.weaponData[ch].target` (+14/+18), which already holds our retention;
+   measured as `lockOnDistance` is, controlled object's translation to the target's.
+   Send `FLT_MAX` with no target, so text prints blank or `--`. Gate it on its own
+   listener; it stays through the retention hold like every `target.*` event.
+2. **Per-slot command post markers**, pumped beside `hud_command_posts_update` and using
+   its slot order: `player1.commandPostN.position` (Vector3 viewport fractions: the
+   projection, or the pinned edge point, pixel-snapped), an `onScreen`/`offScreen` Bool
+   pair, `direction` (Vector3 `(0, 0, degrees)` for `EventRotation`, the stock angle
+   atan2(x, −y)), `distance`, and optionally `visible`/`occluded` from one
+   `engine_ray_hit` per tick round-robin, as `barrel_fire_origin.cpp` casts. Anchor at
+   the stock objective anchor (sphere centre + up × 1.3), where stock conquest's
+   markers sit, falling back to `mPosition` plus a height. Copy the stock pin rule
+   (mirroring behind, the side squash, scaling onto the 0.9 square) into a new testable
+   header; for points behind or near the camera use (x/tanW, y/tanH) rather than
+   dividing by depth. The target bar's `project_anchor` and `pin_to_screen` follow a
+   different rule. Scale and fade are left to `.hud` authors through transforms.
+   Online, projection, distance and rays are local; ownership replicates; capture
+   progress only simulates within 100 units of the player on a client, as the strip
+   already handles. In single-player conquest the stock objective icons appear too.
+
+### Not determined (markers)
+
+The names behind bones `0x3483A489` and `0xD1E4CC7A`; the ODF keys for the lock-on
+distances; who sets the nearest-target count (`SetupAttackerTargets`, P `0063B240`,
+looks like a stub); whether `RayHit`'s mask means the same as `RayTest`'s `0x9E`; the
+shipping safe-zone value; `CanSeePosition` on S and G (probably inlined); `mPosition`
++34 on retail; whether `EventRotation` turns the same way as the stock arrow; whether
+slot bitmaps honour a template's fades; and a probably harmless stock slip where
+`EventRefreshTargetCommon` indexes `gMarkers` with a common-target index.
+
+## Pixel snapping (built 2026-09-29)
+
+Moving HUD elements stepped one or two pixels at a time instead of gliding. Two things
+rounded them, and `[Features] HudSubPixel` (`render/hud_sub_pixel.cpp`) turns both off.
+Addresses are modtools (M), Steam (S), GOG (G) and Phantom (P).
+
+### The draw rounds every element
+
+Every interface element, the HUD and the shell's `ifs` screens alike
+(`ScriptCB_AddIFText`, P `006413A0`, adds a `RedTextElement` to the same hierarchy), is
+drawn by one non-virtual `RedInterfaceElement` draw, thiscall(`const PblMatrix*`
+parent, `const RedColor*`), RET 8:
+
+| | M | S | G |
+|---|---|---|---|
+| draw | `00816FA0` | `006C0DE0` | `006C1E70` |
+| `CALL floor`, x | `00816FFE` | `006C0E43` | `006C1ED3` |
+| `CALL floor`, y | `00817014` | `006C0E66` | `006C1EF6` |
+| `floor` | `008D5020`, the CRT's | `0075317C`, MSVCR120 import thunk | `0075427C`, the same |
+| called from | `00817CB8`, `00838C34`, `00838C4B` | `006C142F`, `006D6B9E`, `006D6BB5` | `006C24BF`, `006D7C3E`, `006D7C55` |
+
+With the enabled flag set (+14 bit `0x100`, `m_uiFlags` bit 0), it multiplies `m_mLocal`
+(+30) by the parent matrix, rounds the result's translation x and y as
+`floor(v + 0.5)`, sets w to 1, multiplies the colour, and calls `RenderUsingContext`
+(vtable +40) with the rounded matrix, then hands the same matrix to the hot spot (+18).
+The first caller is `RedInterfaceScreen::Render`, once per top-level group. The other
+two are `RedGroupElement::RenderUsingContext`, once per child, with and without
+`PropagateAlpha` (+84 bit 0). So a child starts from its group's rounded matrix and is
+rounded again. Modtools adds the 0.5 with x87 `FADD` and retail with `ADDSS`; both pass
+the sum to `floor` as a double on the stack.
+
+Phantom does not round: its `RedInterfaceScreen::Render` (P `008930E0`) and
+`RedGroupElement::RenderUsingContext` (P `008C38F0`) inline the same multiply, colour
+and call, with no `floor`.
+
+HUD units are device pixels (`HUD::Element::SetupViewportDimensions`, P `005F57D0`, from
+`s_screenFull`). `EventPosition` stays in floats all the way to the matrix: the group
+callback (M `0069A350`) converts by the group's relative mode with a multiply
+(M `00691120`), `RedInterfaceElement::SetPosition` (M `008285C0`) stores floats, and the
+alignment step (M `0069A230`) adds float offsets.
+
+### Rounding that stays
+
+These place an element's pieces relative to it once, when they are set, and never move
+the element:
+
+- `RedBitmapElement::SetRect` (M `00839130`) rounds its four edges into the quad; the
+  bordered variant (M `008398A0`) rounds six.
+- `RedGlyphCacheElement::AddGlyph` (M `00827C40`) rounds each glyph quad as
+  `RedTextElement::WriteCache` (P `008C6A20`) lays text out in local space.
+  `RedGlyphCacheElement::RenderUsingContext` (P `008C4870`) draws the cache with the
+  matrix as given.
+
+### GameExt rounded too
+
+`hud_world_markers::place` (the command post markers) and
+`target_bar_geometry::pin_to_screen` and `snap_to_screen` (the floating target bar)
+rounded their positions to whole pixels as well. With the draw patched but those still
+rounding, markers moved in even one-pixel steps instead of uneven ones: smoother, but
+still stepping. They now round only while `HudSubPixel` is off.
+
+### Filtering
+
+The interface samples textures bilinearly: `pcInterfaceShader::Begin_Fixed`
+(P `008F29C0`, M `00870270`) sets `MAGFILTER`, `MINFILTER` and `MIPFILTER` to `LINEAR`
+on both stages. An element a fraction of a pixel off is filtered across two pixels,
+so it glides in motion and looks slightly soft at rest.
+
+### `HudSubPixel`
+
+On by default since 2026-10-04 (off when first built). When on, both floor CALLs go to
+`keep_fraction`, cdecl(double) → ST0 like `floor`, which returns its argument less 0.5,
+so the translation keeps its fraction. Its only error is what the draw's own single-precision add already rounded,
+where 0.5 carries a coordinate into the next power of two: at most half a float step,
+2^-10 of a pixel at 16384.
+
+The install checks the draw's prologue through its enabled-flag test, then at each site
+`FSTP qword [esp]`, `CALL floor` and the add's constant of 0.5, before writing either
+CALL. If any check fails it leaves the draw alone and clears the switch, so the markers
+and target bar go on rounding with it. `tests/hud_sub_pixel_abi_tests.py` audits the
+same bytes on all three builds, and `tests/hud_sub_pixel_tests.cpp` runs the stand-in,
+including under the 24-bit x87 precision Direct3D sets. Confirmed much smoother in
+play on modtools; Steam and GOG are audited, not played.
+
+### Per element (not built)
+
+A `SubPixel(1)` property covering one element and everything inside it would need:
+
+- **A reader.** `HUD::Element::ReadData` (M `00693790`, S `00549250`, G `00549FA0`;
+  thiscall(`PblConfig*`, `Data*`) → bool, RET 8) is where every element type ends up:
+  its only direct callers on each build are `ElementGroupBase`, `ElementBitmapBase`,
+  `ElementText` and `ElementModel3D::ReadData`. `mElement` (+B0) exists by then; the
+  stock `PropagateAlpha` writes straight into it.
+- **A mark.** Bits 29 to 31 of +14 are outside the declared bitfields (`m_zorder:8`,
+  `m_uiFlags:21`). The constructors clear bits 11 to 31 (`AND [+14], 5FF`: M `00828E56`;
+  S `006BFF68`, `006C004E`; G `006C0FF8`, `006C10DE`), and the other writes read on
+  modtools (destructor, name registration, z-order) change only bits 0 to 10.
+- **A count.** A detour on the draw counting marked elements while they draw, since a
+  group draws its children inside its own draw. The stand-in would call `floor` while
+  the count is zero, and GameExt's position events could stop rounding altogether, as
+  the draw rounds an unmarked element anyway.
+
+## Wide screens (built 2026-10-05, `render/hud_true_widescreen.cpp`)
+
+What the stock game does to a HUD on a screen wider than 4:3, and `AuthoredRatio` (with
+`TrueWidescreen(1)`, its 4:3 form), the per-file opt-out of it. Addresses are modtools
+(M), Steam (S) and GOG (G). The stock mapping was read on modtools and measured in game
+at 1280×720 with a temporary diagnostic (2026-10-05); the user's own measurement agreed
+(`BitmapRect` 128 by 108 pixels looked square).
+
+### The stock mapping
+
+A screen is wide once height/width is below 0.75. Then:
+
+| Step | Where | Effect at 16:9 |
+|---|---|---|
+| Positions and sizes are fractions of the real screen | `HUD::Element::SetupViewportDimensions` (M `00692A30`, S `00549DE0`, G `0054AB30`) sets `sViewportWidth`/`Height` from `s_screenFull` | the layout spreads to the edges, a third wider than at 4:3 |
+| The HUD screen groups are drawn through a 640×480 mapping, and each group's local matrix is letterboxed | `RedInterfaceScreen::Render` (M `00817870`, S `006C0F70`, G `006C2000`); the letterbox is set by the loader for each group (M `006B7300`, S `00565060`, G `00565DE0`) | x exact, y = H/18 + 8/9 y: a band from 40 to 680 at 720p |
+| Each bitmap's drawable is scaled (1, 0.75 / aspect) | the bitmap rect setup (`ElementBitmapBase::PostReadSetup`) | 4/3 tall, 32/27 after the band: `BitmapRect` 128×108 is square |
+| The minimap is scaled by 1 + (0.75 / aspect − 1) / 4 | `ElementMap::PostReadSetup` | |
+| A segmented bar's ring is kept round | `ElementBarSegmented::SetValue` scales the ellipse's vertical radius by 0.75 / aspect | |
+| Text gets nothing | | 8/9 flat |
+
+All of it applies per screen group, and every `.hud` file shares the groups, so it
+cannot be turned off for one file at the group. `ReticleCorrection`
+(`render/hud_widescreen.cpp`) moves the stock reticule back onto the aim point
+inside the band.
+
+### `AuthoredRatio` and `TrueWidescreen(1)`
+
+An opted-in file is laid out as on a screen of its authored ratio R and the real
+height, WL = R·H, and drawn one layout pixel to one screen pixel. `AuthoredRatio(w, h)`
+gives R = w/h, from 1 to 4; `TrueWidescreen(1)` gives 4/3, W43 = 4H/3, and
+`AuthoredRatio` wins if a file has both. On a screen of ratio R the file draws exactly
+as written.
+
+1. **The lines.** `HUD::Manager::ConfigFile` (the `FileInfo` item) `ReadData`, its vtable
+   +20, is detoured for the PblHashes of `TrueWidescreen`, `0xCA64BB16`, and
+   `AuthoredRatio`, `0x10FF1782`. The `FileInfo` comes first in a file, so R is known
+   before its elements are read.
+2. **Which elements are the file's.** `HUD::Manager::Load` (one call per file) is
+   detoured: the last node of `HUD::Element::sList` before the load against the list
+   after it gives the elements the file made (the element constructor appends; node at
+   +B4). Load's read of each top-level item (`MOV ECX,item / CALL [vtable+8]`) is
+   replaced by a CALL to a stand-in that notes the item and goes on into its `Read`.
+   While the file loads, `sViewportWidth` holds WL: `ElementMap`'s constructor and
+   `ElementText`'s `TextBox` read it directly.
+3. **The layout width afterwards.** `GetContainerViewWidth` returns WL for an element
+   the file made (each is kept with its vtable, drawable and R as `sList` grew, and
+   dropped once it leaves the list) or one drawn under a placed piece, and the
+   relative-to-pixels conversion is handed WL as the Screen width (mode 1) when the view
+   width is the layout width of a file in use, so events that move the file's elements
+   later use the layout too.
+4. **No stretch.** The six `GetScreenAspectRatio` calls in the bitmap rect setup,
+   `ElementMap::PostReadSetup` (four) and `ElementBarSegmented::SetValue` return 0.75 for
+   an opted-in element, which cancels the widening stretch whatever R is.
+5. **Placement.** After the load, each top-level item gets a slide: 0, (W − WL)/2 or
+   W − WL by the third of WL its x falls in, negative on a screen narrower than WL, or
+   its `ScreenAnchor`'s share of W − WL (below). One at (0, 0) without an anchor is a
+   plain container: its direct children are placed by the same rule instead. An
+   `ElementTarget` (by vtable) is never slid: `ElementTarget::Update` (its vtable +2C)
+   places its markers from the real width.
+6. **The draw.** A detour on the element draw counts depth under the HUD screen groups
+   (`gHudViewPorts`, five `RedScreenGroupElement`s 0xA0 apart). At depth 1 an opted-in
+   piece is drawn under a parent of its own instead of its group's letterboxed one: one
+   pixel to one pixel on the plane the groups are drawn on, z = 640/t, where the
+   interface camera (frustum width t at distance 1) sees 640 units across, so
+   k = 640/W units per pixel, and slid. At depth 2, under a plain container, a child's
+   parent gets its slide × k added.
+7. **The world.** The `EventPosition` handler (`ElementGroupBase`'s, cdecl(`Event*`,
+   element)) gets, for an opted-in element, a copy of the event whose x is
+   (v·W − slide)/WL, which lands on the real point v·W, for
+   `player1.weaponN.reticule.position`, `.lockOnPosition`, `.target.position` and
+   `player1.commandPostN.position`. A reticule's y has `ReticleCorrection` taken back
+   off (`hud_widescreen_reticle_uncorrect`, which is exact, and the identity on a screen
+   no wider than 4:3).
+
+Only with one viewport (`CameraManager::m_iNumCam`, +1C, is 1). A 4:3 file only on a
+wide screen, since on a 4:3 one the stock layout is its own; any other R on every
+screen, narrower ones included. The screen is read as each file loads. A piece is found
+in the drawable tree, the one the draw walks: a drawable's parent is its link at +1C
+less 0x70 (`RedGroupElement`'s child list), checked by the link's item pointing back
+(node `{ list, next, prev, item }`). `HUD::Element`'s own group pointer (+F4) is only
+set for some, and a top-level drawable is only in its screen group while enabled
+(`HUD::Element::UpdateEnableState`, vtable +34: M `00692860`, S `00549BF0`).
+
+The modtools HUD editor writes a file back through the same per-element width, so it
+writes the numbers for the file's R whatever screen it runs on. Templates have that
+width because the file made them, though the drawable tree never holds them: a
+`BarSegmented`'s `Segment` (`mSegmentAll`, built inside the bar, which draws `NewArray`
+copies of it) and `VehicleSeating`'s `Empty`, `Self`, `Player` and `AI`. Found by the
+tree alone, as before 2026-10-08, they were written against the real width, so each
+save multiplied their `"Viewport"` widths and x positions by 3/4 at 16:9. What is made
+later, such as segments the editor makes again, is found by the tree. Three gaps are
+closed on modtools: `ConfigFile::WriteData` (vtable +28) is followed by the
+`TrueWidescreen` and `AuthoredRatio` lines the `FileInfo` read, while it is still in
+`gConfigFiles`; the pixels-to-relative conversion gets WL for Screen mode; and
+`ElementText`'s `SetProperty`, `GetProperty` and `WriteData`, which read
+`sViewportWidth` for `TextBox`, run with it lent. A `FileInfo`'s lines are kept from
+the first of them it reads in a load, and dropped for a `FileInfo` a load makes that
+reads neither: `FileInfo`s are made again for each mission, often at the same
+addresses. GameExt turns the editor off on Steam and GOG (see
+[The HUD editor](#the-hud-editor)), so those hooks are modtools only.
+
+### `ScreenAnchor` (built 2026-10-08)
+
+A piece can name how it moves: `ScreenAnchor("Left" | "Center" | "Right")`, shares 0,
+0.5 and 1, or a share from 0 to 1, giving a slide of share × (W − WL) wherever it sits.
+Only a piece takes it; an anchored top-level item at (0, 0) is one piece, not a plain
+container. Anywhere else the line does nothing, and the game log counts such lines when
+the file loads.
+
+- **The reader.** `HUD::Element::ReadData` (thiscall(`PblConfig*`, `Data*`) → bool,
+  RET 8) is where every element type's reader ends up for a property it does not take
+  (read in Phantom): `ElementGroupBase`'s, `ElementBitmapBase`'s, `ElementText`'s and
+  `ElementModel3D`'s readers call it last, and every other element type's reader calls
+  one of those for what it does not take: `BorderedBox`, `ElementGroupPlayer` (and
+  through it `ElementMap`, `ElementTarget` and `ElementVehicleSeating`),
+  `ElementMultilineText` and `ObjectiveList` (the group base's own) on the group side,
+  `ElementBitmapMasked` and `ElementTarget::Target` on the bitmap side, and
+  `ElementBarBitmap` and `ElementBarSegmented` after `ElementBar`'s reader, which
+  returns false for anything it does not take (`ProceduralBarBitmap` through
+  `ElementBarBitmap`'s). No reader compares `ScreenAnchor`'s PblHash, `0x80D0E400`: it
+  is in none of the three exes. The four callers return its result at once, so it
+  keeps nothing in a register across it (M through the incremental-link JMP `0040CCA7`:
+  `00698AB8`, `0069A0B3`, `006A4633`, `006AB813`; S `0054D827`, `0054EC45`, `00556D36`,
+  `0055C03A`; G `0054E577`, `0054F995`, `00557AA6`, `0055CDBA`).
+- **The record.** The detour keeps the element, its drawable, its vtable, the share
+  and whether a name gave it, for an element of any file, and drops it once the
+  element leaves `sList`. Placement looks it up after the file loads; it has no effect
+  in a file that is not laid out.
+- **The writer.** `HUD::Element::WriteData` (M `00693F20`; thiscall(`PblFile*`, indent),
+  RET 8) writes what every element has, from the same four classes' `WriteData`, a
+  group's before its children. A detour adds the element's line after it, as it was
+  written: the name, or the number with `%g`.
+
+### The editor places a piece it moves again
+
+Slides are worked out as a file loads, so a piece an event moves keeps the edge it
+loaded with (the command post strip's centring transform, for one). On a screen of
+another shape that would leave the modtools editor showing a moved piece where it
+loaded, not where the next load puts it. `HUD::Editor::Update` (M `0068FAC0`,
+thiscall(`RawControllerInputs*`, dt), RET 8) changes a property of the selected
+element (`Editor` +14) through that element's `SetProperty` (vtable +14, M `00690827`;
+`ElementMap` and `ElementModel3D` set their position in their own), once a frame from
+`HUD::Manager::Update`, which reloads ECX from `gEditor` (M `00BA4488`) after it.
+Events move elements in `Element::UpdateAll`, outside it. A detour notes the selected
+piece's x before it and, if the same piece's x differs after, places it again with the
+rule a load uses: by its third, unless it has an anchor; a top-level group moved onto
+(0, 0) becomes a plain container, its children placed as pieces, and one moved off it a
+piece.
+
+### Addresses
+
+| | M | S | G |
+|---|---|---|---|
+| `ConfigFile::ReadData` | `006B7F50` | `00564DB0` | `00565B30` |
+| `HUD::Manager::Load` | `006B8480` | `00565950` | `005666D0` |
+| its read of a top-level item | `006B8730` | `00565B5C` | `005668DC` |
+| `GetContainerViewWidth` | `006926B0` | `005490B0` | `00549E00` |
+| relative-to-pixels conversion | `00691120` | `00547010` | `00547D60` |
+| `EventPosition` handler | `0069A350` | `0054F110` | `0054FE60` |
+| element draw | `00816FA0` | `006C0DE0` | `006C1E70` |
+| `HUD::Element::sList` terminator | `00AD7EE0` | `007EBA18` | `007EC9E8` |
+| `gHudViewPorts` cell | `00BA4478` | `01E573C8` | `01E58878` |
+| interface frustum width t | `00E5B504` | `0093E4E0` | `0093F980` |
+| `GetScreenAspectRatio` | `008059A0` | `006B1890` | `006B2910` |
+| aspect call, bitmap rect setup | `006988F9` | `0054D738` | `0054E488` |
+| aspect calls, `ElementMap` | `0069BA00`, `0069BA4E`, `0069BA66`, `0069BAA3` | `005521AC`, `00552208`, `00552226`, `0055227E` | `00552F0C`, `00552F68`, `00552F86`, `00552FDE` |
+| aspect call, segmented bar | `00696B97` | `0054C24C` | `0054CF9C` |
+| `ConfigFile` vtable | `00A60398` | `007A329C` | `007A4064` |
+| `HUD::Element::sViewportWidth` | `00BA38FC` | `01E56C34` | `01E580E4` |
+| `ElementTarget` vtable / `Update` | `00A5E000` / `006A9170` | `007A17FC` / `0055A340` | `007A2658` / `0055B0B0` |
+| `HUD::Element::ReadData` | `00693790` | `00549250` | `00549FA0` |
+| `ConfigFile::WriteData`, indent and format writers | `006B8090`, `006B5A20`, `006B5A50` | | |
+| `HUD::Element::WriteData` | `00693F20` | | |
+| `HUD::Editor::Update` | `0068FAC0` | | |
+| pixels-to-relative conversion | `00691170` | | |
+| `gConfigFiles` / count | `00BA4070` / `00BA4480` | | |
+| `ElementText` `SetProperty` / `GetProperty` / `WriteData` | `006AAE10` / `006A95C0` / `006A9A90` | | |
+
+Retail was found through RTTI, which Steam and GOG keep: `FileInfo` is
+`.?AVConfigFile@Manager@HUD@@`, and `ElementGroupBase`'s constructor (S `0054E3B0`,
+G `0054F100`) registers `EventPosition` with a `PUSH` of its address. The frustum width
+is not beside `s_screenFull` on retail as it is on modtools; it is the third argument
+of the interface camera's `SetFrustum` in `RedInterfaceScreen::Render`. GOG matches
+Steam byte for byte but for moved addresses in every function above.
+
+### Contracts
+
+Modtools and retail differ, LTCG-built retail in four places:
+
+| | M | S, G |
+|---|---|---|
+| `Manager::Load` | cdecl(`PblConfig*`) | the `PblConfig` in ECX, plain RET |
+| its read of an item | item in EDI, vtable in EDX | item in ESI, vtable in EAX |
+| `GetContainerViewWidth` | thiscall → ST0; keeps ECX (PUSH/POP) and EDX | ECX → XMM0; changes only EAX, ECX and XMM0 |
+| relative-to-pixels conversion | cdecl(mode, value, frame, view, screen) → ST0 | mode in ECX, value, frame and view in XMM1-3, screen on the stack (caller pops) → XMM0; changes only XMM0 and XMM1 |
+| aspect calls | element in ESI (bitmap), EBX (map); the bar's `ElementBar` base, element + 0x200, in EBX | element in ESI (bitmap and map); the bar's base in EDI |
+| `ConfigFile::ReadData`, `EventPosition`, the draw | thiscall, RET 8; cdecl; thiscall, RET 8 | the same |
+| `Element::ReadData` | thiscall, RET 8 | the same |
+
+Callers on both kinds of build keep values in registers a small helper leaves alone:
+modtools' `HUD::Matrix::WritePosition` keeps the property name in ECX across two
+pixels-to-relative conversions (M `00691628` to `00691690`), and `ApplyRelativeMode`
+pushes the mode from ECX again after a conversion (M `006913B1`); retail's
+`Element::WriteData` keeps a value in EDX across `GetContainerViewWidth` (S `005498BA`).
+So every stand-in is naked and gives back every register but the result: ECX and EDX
+on modtools, and on retail every general and XMM register. Load, both `ReadData`s,
+`EventPosition`, the draw, `Element::WriteData` and `Editor::Update` are C detours:
+their callers reload what they use after the call.
+
+### Checks
+
+The install compares each function's opening bytes; on retail, through a mask, with
+each address the loader moves inside them (Load's camera manager and `gHudViewPorts`,
+`GetContainerViewWidth`'s `sViewportWidth` and screen width, the conversion's own jump
+table) checked against the address it should name, moved with the exe. It checks the
+`ConfigFile` and `ElementTarget` vtable slots and that each aspect site is a `CALL` to
+`GetScreenAspectRatio`, and installs nothing if anything differs.
+`tests/hud_true_widescreen_abi_tests.py` audits all of it and the contracts above on
+all three builds, including that every moved address inside compared or written bytes
+is one the install handles, that `Element::ReadData`'s callers return its result at
+once, that no exe holds `ScreenAnchor`'s hash, and on retail, through RTTI, that the
+reader of each of the 16 element types a file can make reaches `Element::ReadData`;
+`tests/hud_true_widescreen_tests.cpp` tests the placement maths on five screen shapes.
+Played on modtools at 16:9; Steam and GOG are audited, not played. `ScreenAnchor` and
+`AuthoredRatio` are not played yet anywhere.
+
+## Team icons in every mode (built 2026-10-15)
+
+`player1.team1.texture` (the player's side) and `player1.team2.texture` (the other)
+have one sender: the HUD's per-player team update, M `006B1870`, S `00562690`,
+G `00563410`, whose one caller is the HUD events' `Update` (M `006B50A0`). It takes the
+`Character` (`+0x134` its team number), the `PlayerEvents` (`TeamEvents[2]` at `+0x1D0`
+on modtools) and the player's HUD state: `+0x98` the side last seen, then 0x10 bytes
+per team from `+0x50`, holding the points, reinforcements and bleed rate last sent and,
+at `+0x58`, a byte that says the side shows points instead of reinforcements.
+
+When the side changes, for each of the two teams:
+
+- **Space Assault** (the singleton at M `00B9A36C`, enabled byte `+0x621`): it calls
+  `ShowTeamPoints`' setter for the team (M `006AEDF0`, cdecl(team number, bool);
+  S `00563880`, G `00564600`, team in ECX and the bool in DL) and sends no icon.
+- **Otherwise**, only if `FlagItem::sFlagGameplayType` (M `00B93CB0`, S `01E55F1C`,
+  G `01E573BC`) is 2 or 3: it looks up the team's points icon (`+0x24`) if the side
+  shows points, else its reinforcements icon (`+0x20`), in the texture table (M
+  `00D4F994`, S `008EED8C`, G `008F022C`, 0x2000 slots), falls back to its icon
+  (`+0x1C`), and sends the event if either is loaded.
+- Either way it resets the last-sent values, so the score events go out again.
+
+`SetFlagGameplayType` (M `0046D090`, S `0058D2F0`, G `0058E290`) stores 2 for
+`"1flag"`, 3 for `"2flag"`, 1 for `"campaign"` and 0 for anything else, so campaign,
+conquest and hunt never get the icons. `SetTeamIcon(team, icon, reinforcementsIcon,
+pointsIcon)` (M `00470270`, S `0058B7F0`, G `0058C7A0`) stores the PblHashes: `+0x1C`
+the icon, and `+0x20` and `+0x24` the optional two, which take the icon while still 0.
+`ShowTeamPoints(team, bool)` (M `0046C140`, S `0058C440`, G `0058D3F0`) sets the
+shows-points byte for that team in every local player's state (M `00BA3EF8` + player ×
+0xDC + slot × 0x10).
+
+The stock `PC/1playerhud.hud` already binds both: `player1teams_team1icon` and
+`team2icon` take `EventBitmap` and `EventEnable` from `texture` and `EventDisable` from
+`textureDisable`, under each side's count. The stock `setup_teams.lua` calls
+`SetTeamIcon(team, name .. "_icon", "hud_reinforcement_icon", "flag_icon")`, so with
+the test gone conquest shows the `hud_reinforcement_icon` trooper there, in the team
+colour.
+
+### `HudTeamTextureAlways`
+
+The test, after `MOV EAX,[sFlagGameplayType]`:
+
+```
+                     modtools                Steam / GOG
+CMP EAX,2            006B190F  83 F8 02      00562717 / 00563497  83 F8 02
+JE  send             74 09                   74 05
+CMP EAX,3            83 F8 03                83 F8 03
+JNE skip             0F 85 7D 00 00 00       75 51
+send                 006B191D                00562721 / 005634A1
+```
+
+With `[Features] HudTeamTextureAlways` on, the default, `render/hud_team_texture.cpp`
+writes `EB` and the JE's displacement plus 3 over the `CMP EAX,2` (`EB 0C` on modtools,
+`EB 08` on retail): a jump to the send, 2 bytes at the CMP, where the JE ended 5 bytes
+on. Neither byte is relocated on retail; the flag type's address in the `MOV` is, so
+the guard checks only the `A1` before it, then the test, the JNE's opcode and the send's
+first instruction. Space Assault is left alone. `tests/hud_team_texture_abi_tests.py`
+audits the site, both branch targets, the flag type writer, the Space Assault branch and
+its setter, the icon lookups and the relocations on all three builds. Not played yet.
+
+## Colour gradients (researched 2026-09-30)
+
+Every element is drawn in one colour, its tint, so an icon or bar only shows a gradient
+baked into its own texture. Read on Phantom (P); nothing here is ported or built.
+
+### How an element's colour reaches the screen
+
+- A `RedBitmapElement` keeps four `BitmapVertexT` {x, y, z, u0, v0, u1, v1}, 28 bytes
+  each, and a `pcInterfaceShader*` of its own (`RedBitmapElement_data` +18 and +88). There
+  is no colour per corner. `SetTexture` (P `008C8EE0`) writes the hash into that shader,
+  creating it through the virtual `Init` if it is missing, so each bitmap owns its shader.
+  `RenderUsingContext` (P `008C8CB0`) copies the four vertices into a strip for
+  `RedRenderer::pcRenderPrimitive` (P `00882870`), which keeps the tint as the render
+  item's `tweakColor`.
+- `pcInterfaceShader` holds `m_textureHash`, `m_bitmapMaskHash`, `m_shadowEnable`,
+  `m_mode` and `m_materialFlags`, and has two pipelines (`_InitPipelineFuncArray`,
+  P `008F34D0`): fixed function and Prog1. The Prog1 render (P thunk `0040C7DE`) uploads
+  the tint as pixel shader constant c0, one value for the whole draw, and loads the vertex
+  format for the mode.
+- The modes, as the fixed-function render (P thunk `00405362`) spells them out:
+
+| Mode | Result | Vertex |
+|---|---|---|
+| Bitmap | tint, or tint × texture | position, UV |
+| Masked bitmap | tint × texture × mask (stage 1 at u1/v1), colour and alpha | position, two UVs |
+| Vector | tint × the vertex's colour, blended across the shape | position, colour |
+
+- Vertex format bits (`pcRedVertexFormat::CreateVertexDeclaration`, P `008ED270`): 0x2
+  position, 0x20 normal, 0x40 tangents, 0x80 colour (D3DCOLOR), 0x100 a second colour,
+  0x200 to 0x600 one to three UV sets. A vector point is 0x82, 16 bytes.
+- Both samplers clamp and filter bilinearly (`Begin_Prog1`, P thunk `00411982`).
+
+### What stock can do
+
+- `BitmapMasked` (`Mask`, `MaskTexCoords`) gives tint × texture × mask, so a gradient
+  mask texture tints an icon without baking the gradient into the icon. No stock HUD uses
+  it.
+- A `BarBitmap` draws through a plain `RedBitmapElement` (+B0) in bitmap mode, so a bar
+  cannot take a mask.
+- Vector mode has a colour per corner but no texture.
+- `ZOrder`: `SetZOrder` (P `00891EE0`) keeps a group's children highest first, and the
+  group draws from the head, so a higher ZOrder draws first, underneath.
+
+### Designs
+
+1. **Masked mode with a runtime gradient.** Switch the element's own shader to masked mode,
+   with a gradient texture GameExt makes from the colours (rebuilt when an event colour
+   changes) as the mask, and set u1/v1 per corner from the gradient's direction across the
+   element's full rectangle, so any angle works. For a bar, recompute u1/v1 as the fill
+   moves, so the gradient stays fixed to the full bar; the FillFrom `SetValue` hook
+   already has the full rectangle. One pass per element. Needs a way to create a
+   `RedTexture` and register it in `RedTexture::s_textureHashTable`, where the render looks
+   the mask up by hash.
+2. **Strips.** Draw the element as N strips, each with its own tint and slice of UVs,
+   clipped to a bar's fill. No texture and any number of colours, but N draws per element
+   and visible bands at small N.
+3. Not viable: a colour per corner on a textured element in one pass needs a new shader,
+   and Shader Patch replaces the game's shaders.
+
+Not determined: how to create a `RedTexture` at runtime, and whether Shader Patch accepts
+one; Shader Patch's masked and vector states; the modtools and retail addresses.
+
+## Lua and the HUD (researched 2026-09-28)
+
+Addresses are Phantom (P) unless a build is named. Nothing here is built.
+
+### Load order: a script can create events in time
+
+| Step | P | M | S |
+|---|---|---|---|
+| `LuaHelper::InitState`, where GameExt registers its Lua functions | call `005DF76F` in PreStateInit `005DF6D0` | call `0044EF5E` in PreStateInit `0044EEC0` | in PreStateInit `0053AF10` |
+| `HUD::Manager::Open`, which ends with `GameEvents::Open` (GameExt's `hooked_Open`) | call `005DF77E` → `00619970` | call `0044EF6D` → `006B8A00` | call `0053AFC4` → `00565140` |
+| `MISSION.lvl`, `OpenScript` (file scope), `InitMission`, **ScriptPreInit** | `005DF85A` | push `0044F078` | push `0053B0C1` |
+| `GameLoop::Init`: `EventManager::Init`, InitState again, **ScriptInit** | `005CC3A0`; ScriptInit call `005CCB4E` | `00734040`; push `007347B7` | `00530EE0`; push `0053169B` |
+| `GameLoop::PostLoad`: **ScriptPostLoad** | `005CD2B0`, call `005CD90E` | `007352B0`, push `0073586A` | `00531A70`, push `005320C9` |
+
+Checked on M: the `Manager::Open` call at `0044EF6D` comes before the `MISSION.lvl`
+push (`0044EFA1`) and the `ScriptPreInit` push (`0044F078`).
+
+A Lua `ReadDataFile` parses synchronously: `Lua_Callbacks::ReadDataFile` (P `00651ED0`)
+→ `LoadUtil::ReadDataFile` (P `00638F30`) → `ReadDataFileOnHeap` (P `006398D0`) →
+`ReadDataFileChunk` (P `00638F60`) → `HUD::Manager::Load` (P `00619510`) →
+`Item::ReadEvent` (P `00617E30`), which only finds. On S, `FindByHashID` (`0055DEE0`)
+is called only by `ReadEvent`, `CreateEventA`, `SetEvent` and the HUD editor, and every
+access to `sList` lies inside `0055DC30`–`0055DFD2`, so no reader has its own lookup.
+
+Everything is torn down at each state change: `MissionState::Exit` (P `005DD240`) →
+`PostStateCleanup` (P `005DF0D0`) runs `LuaHelper::CleanupState` and then
+`HUD::Manager::Close` (P `00619070`), whose `EventClass::DestroyAll` frees every event.
+
+So a Lua call at file scope, in `ScriptPreInit` or at the top of `ScriptInit` runs
+after `GameEvents::Open` and before `ReadDataFile("ingame.lvl")`, the first load in
+stock `ScriptInit`, and every `.hud` read after it can bind the event. Conditions:
+
+- Create with `EventClass::Create(type, "%s", name)` (P `0060F400`, M `006AD8A0`, S
+  `0055DE40`, G `0055EBC0`) after `FindByHashID`: `Create` never de-duplicates.
+  Not `CreateEventA`, which applies a stale `sEventFilter`.
+- Wrap it in `RedSetCurrentHeap(RunTimeHeap)`. Static reading says RunTimeHeap is
+  current during ScriptInit, but [RedHeapSystem.md](RedHeapSystem.md) says TempLoadHeap
+  throughout; unresolved, so set it explicitly.
+- Reset any per-name cache in `hooked_Open`, not in `hooked_init_state`: InitState runs
+  three times per mission.
+
+### Stock Lua functions that reach the HUD
+
+| Lua function | How it reaches the HUD | Multiplayer |
+|---|---|---|
+| `ShowMessageText` (P `006554A0`, S `0058D6A0`) | `GameEvents::DisplayCenterMessage` (P `00611B20`) sends `player1.message.color` and `player1.message` | Replicated to clients (`NetGame::CreateEvent_ScriptMessage`, P `0068AD00`) |
+| `ShowTimer` (P `00655660`) | `GameEvents::SetObjectiveTimer` (P `00613230`), read by `GameEvents::Update` | Host and single player; the timer itself replicates |
+| `SetMissionTimer` / `SetVictoryTimer` / `SetDefeatTimer` | `MissionTimer::Set` | Replicated (`AloMissionTimer`) |
+| `ShowObjectiveTextPopup` / `ShowSelectionTextPopup` | `PopupText::ShowPopup` (P `00725910`): `objectivePopup` / `selectionPopup` plus three Bool events | Local |
+| `MapHideCommandPosts` (P `00656060`) | sends one Bool event itself, the only stock direct send (class at P `00B270EC`, presumably `map.hideCPs`) | Local |
+| `ShowTeamPoints` (P `00653C50`) | flags in `gPlayerData` | Local |
+| `DisableSmallMapMiniMap` (P `006518E0`) | `ElementMap` flags | Local |
+| `SpaceAssaultSetupBitmaps` (P `006552E0`) | finds the `player%dspaceassaultgroup` element by name (`Element::FindByHashID`, P `005F34D0`) | |
+
+No stock Lua call can show or hide an arbitrary element. Only whole-HUD toggles exist:
+`ScriptCB_DoConsoleCmd("ToggleDisplay")`, modtools only, and `ScriptCB_Freecamera`.
+The engine has element-level primitives, `Element::FindByHashID` and the editor's
+`Element::SetProperty` (P `005F4B00`, which can rebind `EventEnable` through
+`Item::SetEvent`, P `00618020`), but no Lua binding reaches them.
+
+### Multiplayer
+
+- Load-phase script code (file scope, `ScriptPreInit`, `ScriptInit`,
+  `ScriptPostLoad`) runs on every machine; it has to, to load each client's assets.
+- Lua timers tick on the host only: `Timer::Start` (P `0077AD00`) activates on the
+  host turn list, which a pure client never runs, so `OnTimerElapse` never fires there
+  (static reading).
+- `On…` callbacks: the registrars install `DummyLuaCallback` only when `netOnClient`
+  is set at registration, but that flag is scoped (set in `NetGame::EnterClient`,
+  P `0068D790`; cleared in `LeaveClient` and `NetGame::Create`), and
+  `EventManager::Init` runs before the first `EnterClient` (P `005CC3FF` against
+  `005CC440`). So clients probably get real registrations, contrary to
+  [OnEventSystem.md](OnEventSystem.md), although fire sites gated on `netOnClient`
+  still keep most runtime callbacks on the host. Needs a runtime check: log
+  `netOnClient` in the `EventManager::Init` detour on a client. If clients do get real
+  registrations, GameExt's own `OnCharacterExitVehicle`, fired from
+  `hooked_char_exit_vehicle` with no `netOnClient` check, may run on clients too.
+- HUD changes that can work on clients: load-time sends, engine-replicated output
+  (messages, timers, objectives) and native publishers in `GameEvents::Update`.
+  Anything driven by callbacks or timers is host-local.
+- A call to a function the game does not have aborts `ScriptInit` under `lua_pcall`
+  (`LuaHelper::CallProc`, P `0066AF10`) and the level loads broken, so scripts must
+  guard new calls: `if HudEventSend then ... end`.
+
+### What the element handlers accept (P)
+
+- **Value ignored:** `EventEnable` (`005F3410`), `EventDisable` (`005F33E0`),
+  `EventChanged` (`005F3380`), `Sound::EventTrigger` (`0061C140`). Sending false to an
+  `EventEnable` binding still shows the element: hiding needs a second name, as stock
+  does, or `TransformNumberCompare`'s `EventOutputTrue`/`EventOutputFalse`.
+- **Int, Uint or Float:** `ElementText::EventNumber` (`0060BE50`; Int and Uint print
+  with `IntegerFormat`, Float with `FloatFormat`), `ElementBar::EventValue`
+  (`005F6650`), `EventPulseRate`, the transforms' `EventInput`, ColorBlend's
+  `EventAlpha`.
+- **Text:** `EventText` on Text (`0060C360`) and MultilineText (`00607960`) takes a
+  String or a Uint localize hash and copies it (`RedTextElement::SetText` `008C6690`,
+  `AddText` `00607180`); MultilineText appends a line per send.
+- **Copied values:** Color (`005F3390`, `006078A0`), Vector3 (`EventPosition`
+  `005FB930`, `EventScale` `005FBDE0`).
+- **Uint or pointer:** `EventBitmap` (`005FA0B0`, a texture hash not checked for being
+  loaded), `EventMesh` (`006057C0`); NameMesh's `EventInput` (`0061C8E0`) Uint only;
+  `EventPlayerIndex` (`005FCE30`) Int only.
+
+String, Color and Vector3 payloads therefore only need to outlive the synchronous send;
+`SendDelayed` shares the engine's 32-slot queue and would need persistent storage.
+
+### Design
+
+1. **`HudEventCreate(name, type)` and `HudEventSend(name, value)`**, explicit types, in
+   a reserved `lua.` namespace so the `player%` filter never rewrites the name.
+   `HudEventCreate` finds first, reuses a match of the same type, and refuses a stock
+   name or a different type; it creates under RunTimeHeap. `HudEventSend` checks the
+   value against the type and skips when nothing listens (the handler list at +8 is
+   self-linked). A Uint accepts a name and hashes it, with textures checked against the
+   texture table as `hud_class_icons.cpp` does. Lua never passes Model or Texture
+   pointers. Cache per name, cleared in `hooked_Open`. It needs no new detour: Create,
+   FindByHashID and Send are already resolved and guarded.
+2. **Then, optionally, creation at bind time:** a detour on `Item::ReadEvent` (M
+   `006B6360` cdecl(Data*, Handler*); S `00564740`, G `005654C0` fastcall, Data in ECX,
+   Handler in EDX; the prologues are already guarded by `hud_number_math.cpp`) that
+   creates a missing `lua.` name with the type the binding key implies, but only for
+   keys where that is unambiguous. It must hash the filtered name
+   (`GetFilteredEventName`). An explicit `HudEventCreate` wins.
+3. **Keep the last value per event and replay it once** from the `GameEvents::Update`
+   detour, so a send made during loading is not lost.
+
+Not recommended: a fixed pool of anonymous events (slots collide between scripts), and
+driving elements directly through `Element::FindByHashID` and the fade virtual (stock
+events fight it, and the retail slots are not derived).
+
+### Not determined (Lua)
+
+`netOnClient` at `EventManager::Init` on a real client; which heap is current in
+`ScriptInit`; whether spawning or `initialize` resets element state after a load-time
+send; the names behind P `00B270EC` and PopupText's three Bool events; the payload
+types of `EventRotation`, `EventBlend`, `EventInputFactor` and `Sound::EventStop`; the
+client-side HUD path for objectives and `MapAddEntityMarker`; retail addresses for
+direct element control; whether the Lua IF screens can overlay in game. The gates in
+the table were checked on Phantom only, `ShowMessageText` on Steam too.
 
 ## Candidate events (researched 2026-09-25, not built)
 
@@ -1794,6 +2884,47 @@ offset does not move on retail:
 |---|---|---|---|
 | `WeaponClass::SetProperty` | `0x0061E6C0` (`this` in ESI) | `0x0067A450` (`this` in EDI) | same code as Steam |
 | `IconTexture` store at `+0x6C` | `0x0061F754` | `0x0067B084` | `0x0067C124` |
+| `ReticuleTexture` store at `+0x70` (after `cmp 0x617E2F93`) | `0x0061F340` | `0x0067ACD5` | `0x0067BD75` |
+
+`player1.weaponN.reticuleTexture` reads `WeaponClass+0x70` the same way (the scope
+texture is `+0x74`).
+
+#### AuthoredHeight and the stock HUD scale
+
+The engine has a runtime HUD scale no shipped HUD uses: a `.hud` property `Scalable`
+(Element `+0xE0` bit 5) and Lua `ScriptCB_SetHUDScale` (P `0065FB00`) ->
+`HUD::Element::SetRuntimeScaleAll` (P `005F5700`) -> `SetRuntimeScale` (P `005F5400`),
+which multiplies the axes of the element's `RedInterfaceElement` local matrix (`+0x30`)
+by new over old (`mRuntimeScale`, 1.0 from the constructor P `005F1E70`). The stored
+`sRuntimeScale` is never applied to elements made later. Text follows the matrix: the
+element draw (M `00816FA0`) hands local × parent to vtable `+0x40`, and ElementText's
+(M `00834600`) submits the cached glyph quads with it through
+`RedGlyphCacheElement::RenderUsingContext` (M `00828050`); `EventPosition` (P `005FB930`)
+sets only the translation. The stock video options have the slider hidden
+(`ifs_opt_pcvideo.lua`: `hudscale`, 0.25 to 1).
+
+`AuthoredHeight(N)` first scaled those axes, and that broke text away from height N: a
+text box is sized at load from the real view, so the matrix shrank it a second time,
+and 4K-sized glyphs no longer fit it (lines dropped, `MultilineText` showed fewer).
+Multiplying `TextScale` instead (the second version) kept the box but hit the layout's
+rounding: `RedTextElement::WriteCache` (P `008C6A20`) lays a string out in whole pixels
+of the text's own units, `(int)(glyph width x scale + 0.5)` per advance, an integer
+pen, a glyph that would cross the box's width dropped, so a big font at a third of its
+size staggered and lost its last glyphs (HudSubPixel only moves whole elements).
+Now, once, at load, text is laid out as at height N and drawn scaled: each
+`ElementText` keeps its `TextScale`, gets its box (`+0x92`, `+0x94`, uint16) divided by
+the scale through `RedTextElement::SetTextBox` (thiscall RET 8; M `00832DC0`,
+S `006D8460`, G `006D9500`; sets the re-layout bit) and its axes multiplied. Each
+`ElementMultilineText` is set up again as its `PostReadSetup` (vtable slot 9) does,
+`mNumLines` (`+0x204`) to 0 then `SetupLines` (M `006A6640`, S `00557F10`,
+G `00558C80`), with its size (`ElementGroupBase +0x100 / +0x104`, which
+`GetWidthPixels` / `GetHeightPixels` convert) divided by the scale for that call, then
+its axes multiplied; its `mFormat` (an `ElementText` member at `+0x220`, made after it)
+is left as written. The base `PostReadSetup` is not called again: it applies the
+group's alignment once and clears it. Vtables: modtools `0x00A5E2B4` and `0x00A5DAA4`, stored by the constructors
+at `0x006AA8F0` and `0x006A5EAF`; Steam `0x007A1B00` / `0x007A14F4`, GOG `0x007A295C` /
+`0x007A2350`, by RTTI. Map labels copy their template at `ElementMap::Read`, before the
+pass, and are not covered.
 | `UpdateWeaponEvents`: `GetWeaponIndex`, `GetWeapon`, `Weapon::mClass +0x64` | `0x006B2F0A` | `0x00560ADE` | `0x0056185E` |
 
 The weapon per slot is picked exactly as `HUD::GameEvents::UpdateWeaponEvents`

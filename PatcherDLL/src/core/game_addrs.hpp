@@ -1217,6 +1217,19 @@ namespace modtools {
    // Listed for reference only — the modtools editor works and is NOT patched.
    constexpr uintptr_t hud_editor_keyboard_event    = 0x00690E70;
 
+   // ---- Team icon events in every mode (hud_team_texture.cpp) -----------------
+   // The CMP EAX,2 of the flag type test in the HUD's per-player team update
+   // FUN_006B1870 (one caller, the HUD events' Update 0x006B50A0), which sends
+   // player%d.team%d.texture each time the player's side changes:
+   //   006B190A  A1 B0 3C B9 00     MOV EAX,[0x00B93CB0]  FlagItem::sFlagGameplayType
+   //   006B190F  83 F8 02           CMP EAX,2             1flag
+   //   006B1912  74 09              JE  0x006B191D        send
+   //   006B1914  83 F8 03           CMP EAX,3             2flag
+   //   006B1917  0F 85 7D 00 00 00  JNE 0x006B199A        skip
+   // The type is written by the Lua SetFlagGameplayType 0x0046D090. Full
+   // write-up: docs/RE/HUDSystem.md.
+   constexpr uintptr_t hud_team_texture_flag_test   = 0x006B190F;
+
    // ---- Spawn-screen vehicle list (render/spawn_vehicle_list.cpp) --------------
    // Restores BF1's "vehicles at this command post" line.  Everything except the
    // string producer survives in BF2; see docs/RE/CommandPostVehicleList.md.
@@ -1276,9 +1289,154 @@ namespace modtools {
    constexpr uintptr_t hud_bar_bitmap_read_data     = 0x00695900;
    constexpr uintptr_t hud_bar_bitmap_post_read     = 0x00696340;
    constexpr uintptr_t hud_bar_bitmap_set_value     = 0x00696090;
+   // ElementBarBitmap::WriteData, the bar vtable's +0x28: thiscall(PblFile*,
+   // int indent), RET 8; how the HUD editor saves a bar. SetProperty (+0x14)
+   // and GetProperty (+0x18): thiscall(PblHash, value pointer) -> bool, RET 8;
+   // how its panel changes and reads one. Modtools only, like the editor:
+   // GameExt keeps the editor off on Steam and GOG.
+   constexpr uintptr_t hud_bar_bitmap_write_data    = 0x00695B10;
+   constexpr uintptr_t hud_bar_bitmap_set_property  = 0x006952F0;
+   constexpr uintptr_t hud_bar_bitmap_get_property  = 0x00695490;
    constexpr uintptr_t red_bitmap_get_rect          = 0x00838E50;
    constexpr uintptr_t red_bitmap_get_tex_coords    = 0x008392A0;
    constexpr uintptr_t red_bitmap_set_tex_coords    = 0x00839220;
+   // Sub-pixel HUD (render/hud_sub_pixel.cpp). Every interface element, HUD
+   // and menus alike, is drawn through one RedInterfaceElement draw:
+   // thiscall(const PblMatrix* parent, const RedColor*), RET 8. It rounds the
+   // element's world translation to whole pixels with floor(x + 0.5) and
+   // floor(y + 0.5); the two floor CALLs are the sites, and crt_floor is what
+   // they call, cdecl(double) -> ST0. Groups draw their children through the
+   // same function. Write-up: docs/RE/HUDSystem.md "Pixel snapping".
+   constexpr uintptr_t hud_element_draw             = 0x00816FA0;
+   constexpr uintptr_t hud_element_draw_floor_x     = 0x00816FFE;
+   constexpr uintptr_t hud_element_draw_floor_y     = 0x00817014;
+   constexpr uintptr_t crt_floor                    = 0x008D5020;
+   // TrueWidescreen HUD files (render/hud_true_widescreen.cpp). FileInfo
+   // ReadData is thiscall(PblConfig*, PblConfig::Data*) -> bool, RET 8, the
+   // FileInfo vtable's +0x20; Manager::Load is cdecl(PblConfig*), one call per
+   // .hud file. GetContainerViewWidth is thiscall() -> ST0; the relative-to-
+   // pixels conversion is cdecl(mode, value, frame, view, screen) -> ST0; the
+   // EventPosition handler is cdecl(Event*, element). hud_element_list is
+   // HUD::Element::sList (its terminator node), hud_view_groups the cell
+   // holding gHudViewPorts (RedScreenGroupElement[5], 0xA0 apart),
+   // hud_interface_frustum the interface camera's frustum width t. The aspect
+   // calls are CALL GetScreenAspectRatio (cdecl -> ST0) in the bitmap rect
+   // setup (element in ESI) and ElementMap::PostReadSetup (element in EBX).
+   constexpr uintptr_t hud_file_info_read_data      = 0x006B7F50;
+   constexpr uintptr_t hud_manager_load             = 0x006B8480;
+   // In Manager::Load, MOV ECX,EDI / CALL [EDX+8]: each top-level item's Read,
+   // the item in EDI, its vtable in EDX, three arguments pushed.
+   constexpr uintptr_t hud_manager_load_read_call   = 0x006B8730;
+   constexpr uintptr_t hud_container_view_width     = 0x006926B0;
+   constexpr uintptr_t hud_relative_to_pixels       = 0x00691120;
+   constexpr uintptr_t hud_event_position           = 0x0069A350;
+   constexpr uintptr_t hud_element_list             = 0x00AD7EE0;
+   constexpr uintptr_t hud_view_groups              = 0x00BA4478;
+   constexpr uintptr_t hud_interface_frustum        = 0x00E5B504;
+   constexpr uintptr_t renderer_screen_aspect       = 0x008059A0;
+   constexpr uintptr_t hud_bitmap_rect_aspect_call  = 0x006988F9;
+   constexpr uintptr_t hud_map_aspect_call_1        = 0x0069BA00;
+   constexpr uintptr_t hud_map_aspect_call_2        = 0x0069BA4E;
+   constexpr uintptr_t hud_map_aspect_call_3        = 0x0069BA66;
+   constexpr uintptr_t hud_map_aspect_call_4        = 0x0069BAA3;
+   // The HUD editor's .hud writer, for TrueWidescreen: FileInfo WriteData is
+   // thiscall(PblFile*, int indent), RET 8, the FileInfo vtable's +0x28; the
+   // indent writer is thiscall(int count) on the file, RET 4; the format writer
+   // cdecl(PblFile*, const char* fmt, ...). The pixels-to-relative conversion is
+   // cdecl(mode, pixels, frame, view, screen) -> ST0. Loaded FileInfos are kept
+   // in hud_config_files[hud_config_file_count].
+   constexpr uintptr_t hud_file_info_write_data     = 0x006B8090;
+   constexpr uintptr_t hud_file_info_vtable         = 0x00A60398;
+   constexpr uintptr_t hud_write_indent             = 0x006B5A20;
+   constexpr uintptr_t hud_write_format             = 0x006B5A50;
+   constexpr uintptr_t hud_pixels_to_relative       = 0x00691170;
+   constexpr uintptr_t hud_config_files             = 0x00BA4070;
+   constexpr uintptr_t hud_config_file_count        = 0x00BA4480;
+   // Read straight from HUD::Element::sViewportWidth (not through
+   // GetContainerViewWidth): ElementMap's constructor and ElementText's
+   // TextBox, both when a file loads, and ElementText's SetProperty,
+   // GetProperty and WriteData, thiscall(2 args) -> AL or void, RET 8, from
+   // the editor. ElementTarget (primary vtable) places its markers from the
+   // real width. ElementBarSegmented::SetValue's aspect call has the
+   // ElementBar base, element + 0x200, in EBX.
+   constexpr uintptr_t hud_viewport_width           = 0x00BA38FC;
+   constexpr uintptr_t hud_text_set_property        = 0x006AAE10;
+   constexpr uintptr_t hud_text_get_property        = 0x006A95C0;
+   constexpr uintptr_t hud_text_write_data          = 0x006A9A90;
+   constexpr uintptr_t hud_target_vtable            = 0x00A5E000;
+   constexpr uintptr_t hud_target_update            = 0x006A9170;   // its +0x2C
+   // AuthoredHeight: the text elements' vtables, stored by ElementText's
+   // constructor at 0x006AA8F0 and ElementMultilineText's at 0x006A5EAF.
+   constexpr uintptr_t hud_element_text_vtable      = 0x00A5E2B4;
+   constexpr uintptr_t hud_element_multiline_text_vtable = 0x00A5DAA4;
+   // RedTextElement::SetTextBox(w, h), thiscall RET 8: +0x92, +0x94 (uint16).
+   constexpr uintptr_t hud_red_text_set_text_box    = 0x00832DC0;
+   // HUD::ElementMultilineText::SetupLines(count), thiscall RET 4, as its
+   // PostReadSetup calls it with mNumLines (+0x204) set to 0.
+   constexpr uintptr_t hud_multiline_setup_lines    = 0x006A6640;
+   constexpr uintptr_t hud_bar_segmented_aspect_call = 0x00696B97;
+   // ScreenAnchor: HUD::Element::ReadData, thiscall(PblConfig*,
+   // PblConfig::Data*) -> bool, RET 8, where every element type's reader ends
+   // up for a property it does not know (called by ElementGroupBase's,
+   // ElementBitmapBase's, ElementText's and ElementModel3D's ReadData, each
+   // returning what it returns); and Element::WriteData, thiscall(PblFile*,
+   // int indent), RET 8, which the same four WriteDatas call for the
+   // properties every element has, a group before its children.
+   constexpr uintptr_t hud_element_read_data        = 0x00693790;
+   constexpr uintptr_t hud_element_write_data       = 0x00693F20;
+   // Relative units for HUD sizes the stock code fixes in pixels
+   // (render/hud_relative_units.cpp; docs/RE/HUDRelativeUnits.md). Hooked:
+   // ProceduralBarBitmap::PostReadSetup, BorderedBox::SetupElements and its
+   // CALL to the nine-slice SetTexCoords (thiscall(u0, v0, u1, v1, du, dv,
+   // bool), RET 0x1C), ObjectiveList::SetupText, and VehicleSeating's
+   // UpdateSeatingState (thiscall(seat, state, name), RET 0xC) and
+   // PostReadSetup; all thiscall() RET 0 but those two. Called: the group size
+   // getters (GetWidthPixelsFloat / GetHeightPixelsFloat, thiscall() -> ST0
+   // here, XMM0 on Steam and GOG), ObjectiveList's owner (thiscall() ->
+   // Character*), RedTextElement::GetRect (thiscall(&l, &t, &r, &b), RET 0x10)
+   // and SetTextScale (thiscall(sx, sy), RET 8), the font lookup the Text
+   // reader uses for TextFont (cdecl(name) -> RedFont*) and
+   // RedGlyphCacheElement::SetFont (thiscall(RedFont*), RET 4). The vtables tell
+   // the element types apart in Element::ReadData.
+   constexpr uintptr_t hud_glow_post_read           = 0x006BA020;
+   constexpr uintptr_t hud_bordered_box_setup       = 0x0068D900;
+   constexpr uintptr_t hud_bordered_box_uv_call     = 0x0068DA4F;
+   constexpr uintptr_t red_nine_slice_set_tex_coords = 0x00839A10;
+   constexpr uintptr_t hud_bordered_box_vtable      = 0x00A5C12C;
+   constexpr uintptr_t hud_objective_list_setup_text = 0x006B9790;
+   constexpr uintptr_t hud_objective_list_owner     = 0x006B91D0;
+   constexpr uintptr_t hud_objective_list_vtable    = 0x00A606A4;
+   constexpr uintptr_t hud_group_width_pixels       = 0x00699C80;
+   constexpr uintptr_t hud_group_height_pixels      = 0x00699CE0;
+   constexpr uintptr_t red_text_get_rect            = 0x008343E0;
+   constexpr uintptr_t red_text_set_text_scale      = 0x00832F60;
+   constexpr uintptr_t red_font_find                = 0x00465C60;
+   constexpr uintptr_t red_glyph_set_font           = 0x00828260;
+   constexpr uintptr_t hud_seating_update_state     = 0x006ABC70;
+   constexpr uintptr_t hud_seating_post_read        = 0x006AC030;
+   constexpr uintptr_t hud_seating_vtable           = 0x00A5E7A0;
+   // HUD::Editor::Update, thiscall(RawControllerInputs*, float dt), RET 8,
+   // once a frame from HUD::Manager::Update, which reloads ECX from gEditor
+   // after it. It changes a property of the selected element (Editor +0x14)
+   // through that element's SetProperty (vtable +0x14, at 0x00690827).
+   constexpr uintptr_t hud_editor_update            = 0x0068FAC0;
+   // GameExt's properties in the editor's panel (render/hud_editor_properties.cpp
+   // and the modules that own them). Element's GetProperty and SetProperty,
+   // thiscall(PblHash, value*) -> bool, RET 8, and PropertyTranslateEnum,
+   // thiscall(PblHash, uint) -> const char*, RET 8: every element type's
+   // vtable +0x18, +0x14 and +0x1C ends up there for a property it does not
+   // know. Item::Factory objects are kept on a list (terminator below, node at
+   // factory + 0xC, type hash at + 8; FindByHashID walks it), each with its
+   // panel's properties on a singly linked list whose terminator is at
+   // factory + 4 (PropertyGetFirst reads it); a property is { next, Data* },
+   // Data { name, hash, type (2 = enum), enum names, min, max }.
+   constexpr uintptr_t hud_element_get_property     = 0x006932E0;
+   constexpr uintptr_t hud_element_set_property     = 0x006946B0;
+   constexpr uintptr_t hud_element_translate_enum   = 0x00692670;
+   constexpr uintptr_t hud_factory_find             = 0x006B6AE0;
+   constexpr uintptr_t hud_factory_property_first   = 0x006B6A50;
+   constexpr uintptr_t hud_factory_list             = 0x00AD87BC;
+   constexpr uintptr_t hud_property_init_enum       = 0x006B6810;   // Property::Init(name, list, names, min, max)
    // Command post strip (render/hud_command_posts.cpp) also reads the
    // command_post_* pointers and team_array_base above. IsNearLocalPlayer is
    // cdecl(const PblVector3*) -> bool in AL, caller pops: the test
@@ -2745,6 +2903,12 @@ namespace steam {
    // the modtools one; single vtable xref, so it is not a COMDAT-folded shared thunk.
    constexpr uintptr_t hud_editor_keyboard_event    = 0x00546E20;
 
+   // ---- Team icon events in every mode (see modtools for docs) ----------------
+   // In FUN_00562690: MOV EAX,[0x01E55F1C] at 0x00562712, then CMP EAX,2 /
+   // JE 0x00562721 (74 05) / CMP EAX,3 / JNE 0x00562772 (75 51). The type is
+   // written by SetFlagGameplayType 0x0058D2F0.
+   constexpr uintptr_t hud_team_texture_flag_test   = 0x00562717;
+
    // ---- Spawn-screen vehicle list (see modtools for docs) ----------------------
    // SpawnDisplay::Update, vtable 0x0079663C slot 1.  Epilogue at 0x0042AC89 is
    // `pop edi / mov al,1 / pop esi / mov esp,ebp / pop ebp / RET 4`.
@@ -2792,6 +2956,82 @@ namespace steam {
    constexpr uintptr_t red_bitmap_get_rect          = 0x006E4DB0;
    constexpr uintptr_t red_bitmap_get_tex_coords    = 0x006E48F0;
    constexpr uintptr_t red_bitmap_set_tex_coords    = 0x006E4B90;
+   // Sub-pixel HUD (render/hud_sub_pixel.cpp); crt_floor is the MSVCR120
+   // floor import thunk.
+   constexpr uintptr_t hud_element_draw             = 0x006C0DE0;
+   constexpr uintptr_t hud_element_draw_floor_x     = 0x006C0E43;
+   constexpr uintptr_t hud_element_draw_floor_y     = 0x006C0E66;
+   constexpr uintptr_t crt_floor                    = 0x0075317C;
+   // TrueWidescreen HUD files (render/hud_true_widescreen.cpp); the same
+   // pieces as on modtools, found through RTTI (the FileInfo is a
+   // HUD::Manager::ConfigFile; HUD::ElementGroupBase's constructor registers
+   // EventPosition) and their callers, and the same on GOG byte for byte but
+   // for moved addresses. LTCG changed four
+   // contracts: Manager::Load takes its PblConfig in ECX (plain RET);
+   // GetContainerViewWidth returns in XMM0 and leaves every register but EAX,
+   // ECX and XMM0 alone; the relative-to-pixels conversion takes the mode in
+   // ECX, value, frame and view in XMM1-3 and the screen width on the stack
+   // (caller pops), returns in XMM0 and changes only XMM0 and XMM1;
+   // GetScreenAspectRatio still returns in ST0 and changes nothing else.
+   // ConfigFile ReadData, the EventPosition handler and the draw keep
+   // theirs. Load reads each top-level item with MOV ECX,ESI / CALL
+   // [EAX+8]. The bitmap rect setup and ElementMap::PostReadSetup hold the
+   // element in ESI at their aspect calls, ElementBarSegmented::SetValue its
+   // ElementBar base (element + 0x200) in EDI. The interface frustum width
+   // is not beside the screen size here. The editor's writers are not
+   // needed: GameExt keeps the editor off on retail (hud_editor_disable).
+   constexpr uintptr_t hud_file_info_read_data      = 0x00564DB0;
+   constexpr uintptr_t hud_manager_load             = 0x00565950;
+   constexpr uintptr_t hud_manager_load_read_call   = 0x00565B5C;
+   constexpr uintptr_t hud_container_view_width     = 0x005490B0;
+   constexpr uintptr_t hud_relative_to_pixels       = 0x00547010;
+   constexpr uintptr_t hud_event_position           = 0x0054F110;
+   constexpr uintptr_t hud_element_list             = 0x007EBA18;
+   constexpr uintptr_t hud_view_groups              = 0x01E573C8;
+   constexpr uintptr_t hud_interface_frustum        = 0x0093E4E0;
+   constexpr uintptr_t renderer_screen_aspect       = 0x006B1890;
+   constexpr uintptr_t hud_bitmap_rect_aspect_call  = 0x0054D738;
+   constexpr uintptr_t hud_map_aspect_call_1        = 0x005521AC;
+   constexpr uintptr_t hud_map_aspect_call_2        = 0x00552208;
+   constexpr uintptr_t hud_map_aspect_call_3        = 0x00552226;
+   constexpr uintptr_t hud_map_aspect_call_4        = 0x0055227E;
+   constexpr uintptr_t hud_file_info_vtable         = 0x007A329C;
+   constexpr uintptr_t hud_viewport_width           = 0x01E56C34;
+   constexpr uintptr_t hud_target_vtable            = 0x007A17FC;
+   constexpr uintptr_t hud_target_update            = 0x0055A340;   // its +0x2C
+   // AuthoredHeight: the text elements' vtables (RTTI .?AVElementText@HUD@@,
+   // .?AVElementMultilineText@HUD@@).
+   constexpr uintptr_t hud_element_text_vtable      = 0x007A1B00;
+   constexpr uintptr_t hud_element_multiline_text_vtable = 0x007A14F4;
+   // RedTextElement::SetTextBox(w, h), thiscall RET 8: +0x92, +0x94 (uint16).
+   constexpr uintptr_t hud_red_text_set_text_box    = 0x006D8460;
+   // HUD::ElementMultilineText::SetupLines(count), thiscall RET 4, as its
+   // PostReadSetup calls it with mNumLines (+0x204) set to 0.
+   constexpr uintptr_t hud_multiline_setup_lines    = 0x00557F10;
+   constexpr uintptr_t hud_bar_segmented_aspect_call = 0x0054C24C;
+   // ScreenAnchor: HUD::Element::ReadData keeps its contract here
+   // (thiscall, RET 8); its four callers return what it returns.
+   constexpr uintptr_t hud_element_read_data        = 0x00549250;
+   // Relative units for HUD sizes (render/hud_relative_units.cpp); see the
+   // modtools block. The vtables by RTTI (.?AVBorderedBox@HUD@@,
+   // .?AVObjectiveList@HUD@@, .?AVElementVehicleSeating@HUD@@).
+   constexpr uintptr_t hud_glow_post_read           = 0x00566BC0;
+   constexpr uintptr_t hud_bordered_box_setup       = 0x00544680;
+   constexpr uintptr_t hud_bordered_box_uv_call     = 0x0054480C;
+   constexpr uintptr_t red_nine_slice_set_tex_coords= 0x006F79E0;
+   constexpr uintptr_t hud_bordered_box_vtable      = 0x007A0434;
+   constexpr uintptr_t hud_objective_list_setup_text= 0x00566480;
+   constexpr uintptr_t hud_objective_list_owner     = 0x005666E0;
+   constexpr uintptr_t hud_objective_list_vtable    = 0x007A33C4;
+   constexpr uintptr_t hud_group_width_pixels       = 0x0054E630;
+   constexpr uintptr_t hud_group_height_pixels      = 0x0054E690;
+   constexpr uintptr_t red_text_get_rect            = 0x006D7E80;
+   constexpr uintptr_t red_text_set_text_scale      = 0x006D8570;
+   constexpr uintptr_t red_font_find                = 0x0055ACE0;
+   constexpr uintptr_t red_glyph_set_font           = 0x006DBB60;
+   constexpr uintptr_t hud_seating_update_state     = 0x0055CF50;
+   constexpr uintptr_t hud_seating_post_read        = 0x0055D6B0;
+   constexpr uintptr_t hud_seating_vtable           = 0x007A1BF0;
    // Command post strip (render/hud_command_posts.cpp) also reads the
    // command_post_* pointers and team_array_base above. IsNearLocalPlayer is
    // cdecl(const PblVector3*) -> bool in AL, caller pops: the test
@@ -3401,6 +3641,12 @@ namespace gog {
    // 0x007A13DC.  First 24 bytes identical to Steam, so the guard is shared.
    constexpr uintptr_t hud_editor_keyboard_event    = 0x00547B70;
 
+   // ---- Team icon events in every mode (see modtools for docs) ----------------
+   // In FUN_00563410: MOV EAX,[0x01E573BC] at 0x00563492, then the same test as
+   // Steam, JE 0x005634A1 / JNE 0x005634F2. The type is written by
+   // SetFlagGameplayType 0x0058E290.
+   constexpr uintptr_t hud_team_texture_flag_test   = 0x00563497;
+
    // ---- Spawn-screen vehicle list (see modtools for docs) ----------------------
    // Derived in the GOG program (BattlefrontII_MemExt.exe), NOT shifted from Steam:
    // three of these are globals, which the piecewise .text shift does not cover.
@@ -3450,6 +3696,63 @@ namespace gog {
    constexpr uintptr_t red_bitmap_get_rect          = 0x006E5E50;
    constexpr uintptr_t red_bitmap_get_tex_coords    = 0x006E5990;
    constexpr uintptr_t red_bitmap_set_tex_coords    = 0x006E5C30;
+   // Sub-pixel HUD (render/hud_sub_pixel.cpp); crt_floor is the MSVCR120
+   // floor import thunk.
+   constexpr uintptr_t hud_element_draw             = 0x006C1E70;
+   constexpr uintptr_t hud_element_draw_floor_x     = 0x006C1ED3;
+   constexpr uintptr_t hud_element_draw_floor_y     = 0x006C1EF6;
+   constexpr uintptr_t crt_floor                    = 0x0075427C;
+   // TrueWidescreen HUD files: as on Steam (see there).
+   constexpr uintptr_t hud_file_info_read_data      = 0x00565B30;
+   constexpr uintptr_t hud_manager_load             = 0x005666D0;
+   constexpr uintptr_t hud_manager_load_read_call   = 0x005668DC;
+   constexpr uintptr_t hud_container_view_width     = 0x00549E00;
+   constexpr uintptr_t hud_relative_to_pixels       = 0x00547D60;
+   constexpr uintptr_t hud_event_position           = 0x0054FE60;
+   constexpr uintptr_t hud_element_list             = 0x007EC9E8;
+   constexpr uintptr_t hud_view_groups              = 0x01E58878;
+   constexpr uintptr_t hud_interface_frustum        = 0x0093F980;
+   constexpr uintptr_t renderer_screen_aspect       = 0x006B2910;
+   constexpr uintptr_t hud_bitmap_rect_aspect_call  = 0x0054E488;
+   constexpr uintptr_t hud_map_aspect_call_1        = 0x00552F0C;
+   constexpr uintptr_t hud_map_aspect_call_2        = 0x00552F68;
+   constexpr uintptr_t hud_map_aspect_call_3        = 0x00552F86;
+   constexpr uintptr_t hud_map_aspect_call_4        = 0x00552FDE;
+   constexpr uintptr_t hud_file_info_vtable         = 0x007A4064;
+   constexpr uintptr_t hud_viewport_width           = 0x01E580E4;
+   constexpr uintptr_t hud_target_vtable            = 0x007A2658;
+   constexpr uintptr_t hud_target_update            = 0x0055B0B0;   // its +0x2C
+   // AuthoredHeight: the text elements' vtables (RTTI .?AVElementText@HUD@@,
+   // .?AVElementMultilineText@HUD@@).
+   constexpr uintptr_t hud_element_text_vtable      = 0x007A295C;
+   constexpr uintptr_t hud_element_multiline_text_vtable = 0x007A2350;
+   // RedTextElement::SetTextBox(w, h), thiscall RET 8: +0x92, +0x94 (uint16).
+   constexpr uintptr_t hud_red_text_set_text_box    = 0x006D9500;
+   // HUD::ElementMultilineText::SetupLines(count), thiscall RET 4, as its
+   // PostReadSetup calls it with mNumLines (+0x204) set to 0.
+   constexpr uintptr_t hud_multiline_setup_lines    = 0x00558C80;
+   constexpr uintptr_t hud_bar_segmented_aspect_call = 0x0054CF9C;
+   constexpr uintptr_t hud_element_read_data        = 0x00549FA0;
+   // Relative units for HUD sizes (render/hud_relative_units.cpp); see the
+   // modtools block. The vtables by RTTI (.?AVBorderedBox@HUD@@,
+   // .?AVObjectiveList@HUD@@, .?AVElementVehicleSeating@HUD@@).
+   constexpr uintptr_t hud_glow_post_read           = 0x00567940;
+   constexpr uintptr_t hud_bordered_box_setup       = 0x005453D0;
+   constexpr uintptr_t hud_bordered_box_uv_call     = 0x0054555C;
+   constexpr uintptr_t red_nine_slice_set_tex_coords= 0x006F8AB0;
+   constexpr uintptr_t hud_bordered_box_vtable      = 0x007A1290;
+   constexpr uintptr_t hud_objective_list_setup_text= 0x00567200;
+   constexpr uintptr_t hud_objective_list_owner     = 0x00567460;
+   constexpr uintptr_t hud_objective_list_vtable    = 0x007A4204;
+   constexpr uintptr_t hud_group_width_pixels       = 0x0054F380;
+   constexpr uintptr_t hud_group_height_pixels      = 0x0054F3E0;
+   constexpr uintptr_t red_text_get_rect            = 0x006D8F20;
+   constexpr uintptr_t red_text_set_text_scale      = 0x006D9610;
+   constexpr uintptr_t red_font_find                = 0x0055BA50;
+   constexpr uintptr_t red_glyph_set_font           = 0x006DCC00;
+   constexpr uintptr_t hud_seating_update_state     = 0x0055DCD0;
+   constexpr uintptr_t hud_seating_post_read        = 0x0055E430;
+   constexpr uintptr_t hud_seating_vtable           = 0x007A2A4C;
    // Command post strip (render/hud_command_posts.cpp) also reads the
    // command_post_* pointers and team_array_base above. IsNearLocalPlayer is
    // cdecl(const PblVector3*) -> bool in AL, caller pops: the test

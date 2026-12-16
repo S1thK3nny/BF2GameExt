@@ -189,11 +189,19 @@ cause issues with vehicles, especially hovers, due to being tied to the framerat
 ## HUD
 
 Research and addresses for these are in
-[docs/RE/HUDSystem.md](docs/RE/HUDSystem.md#candidate-events-researched-2026-09-25-not-built).
+[docs/RE/HUDSystem.md](docs/RE/HUDSystem.md#candidate-events-researched-2026-09-25-not-built),
+[world markers and distances](docs/RE/HUDSystem.md#world-markers-and-distances-researched-2026-09-28),
+[Lua and the HUD](docs/RE/HUDSystem.md#lua-and-the-hud-researched-2026-09-28),
+[the HUD editor](docs/RE/HUDSystem.md#controls-and-what-the-panel-shows-read-in-phantom-2026-10-08) and
+[docs/RE/HUDElementProperties.md](docs/RE/HUDElementProperties.md).
 
-**HUD shake** - The HUD stays still while the camera shakes from explosions and impacts, and
-nothing shakes anything when a soldier is hit or fires. Publish the camera's real shake as a
-position offset, plus added triggers for taking damage and firing.
+**The rest of the HUD's pixel sizes** - The ones that mattered take units now
+(`BorderSize`, an `ObjectiveList`'s `Margin`, `Spacing`, `TextFont` and `TextScale`,
+VehicleSeating's `Position`, the glow). Still in pixels: the map's post numbers sit 5
+pixels above each post, `FlashyScale`, `TextCharacterSpacing` and `TextTabSpacing`
+(AuthoredHeight already scales the last two), and the split-screen ViewPort offsets. Give
+each the same optional unit if a HUD ever needs it. The audit is in
+[docs/RE/HUDRelativeUnits.md](docs/RE/HUDRelativeUnits.md).
 
 **Spread-scaled reticle** - The reticle stays one size whatever the weapon's current spread.
 Publish each weapon's live spread as an angle and as an on-screen scale for `EventScale`, so
@@ -202,33 +210,128 @@ the reticle blooms with recoil and tightens with stance.
 **Compass, pitch and zoom** - A HUD cannot show a compass, an artificial horizon or a zoom
 readout. Publish camera heading, pitch and zoom, pure camera maths like horizon levelling.
 
-**Speed and altitude** - Nothing tells the HUD a vehicle's speed or height. Publish both
-for speedometers and altimeters.
+**Vehicle readouts** - Nothing tells the HUD how a vehicle is moving or being flown. Publish
+its speed (in metres per second, as a share of its top speed, and as a needle rotation), its
+boost, a flyer's throttle, its height above the ground, its pitch and roll for an artificial
+horizon, a turret's direction against the hull, whether the player drives or mans a gun, and
+whether a flyer has landed.
+
+**Reload progress** - The stock `refire` event counts down both the pause between shots and a
+reload, as a share only. Publish a reload's time left in seconds and its progress from 0 to 1,
+sent only while reloading, beside GameExt's `state.reloading`.
+
+**Lead indicator for flyers** - Hitting a moving flyer means guessing how far ahead to aim.
+Publish the point to aim at, from the target's velocity and the weapon's ordnance speed.
+Aiming there must not drop the target, or its floating bar would vanish as the player follows
+the lead: the bars' target retention has to count aiming at the lead as aiming at the target.
+
+**More unit states** - Add `state.aiming` (aiming down the sights or zoomed), `state.cloaked`
+and `state.remote` (controlling a droid or turret) to the `player1.unit.state.*` events, for
+scope overlays and HUDs that change while cloaked or remote.
 
 **Damage direction** - Players cannot tell where damage came from. Publish a rotation that
 points at the last attacker and keeps tracking them, from the damage hook aim assist uses.
 
-**Kill confirm** - There is no kill cue beyond the feed. Check whether the stock kills
-statistic already fires on each kill; otherwise add a pulse from the kill feed.
-
 **Missile and grenade warnings** - The missile warning gives no direction and nothing warns
 about grenades. Publish a bearing and distance for the incoming missile and live grenades.
 
-**Command post markers** - The strip of per-post slots is built, but a post has no marker
-over it in the world. Add a floating position per slot, part of a wider POI system.
+**Objective waypoints** - The stock `Target` element already draws script markers on
+objects in 3D with edge arrows, but every objective shares one icon and region markers
+get nothing. Publish each marker's screen position so a HUD can style them itself.
 
-**Objective waypoints** - Objectives only show on the minimap. Project the minimap's own
-markers onto the screen, so every script that already places markers gets waypoints.
+**Kill feed with icons** - Kill messages reach the HUD only as text, so a `.hud` cannot show
+the weapon's icon or style the names. Publish each kill's killer, victim, their teams and the
+weapon's icon texture as separate events, and a list element that shows the last few.
 
 **Friendly name tags** - Teammates are hard to pick out online. Publish a fixed set of slots
 with name, health and position for teammates in view.
 
-**Off-screen arrows** - A floating marker vanishes when its target leaves the screen.
-Publish an edge position and rotation for any marker that is off screen or behind you.
+**Off-screen arrows** - The floating target bar vanishes when its target leaves the
+screen. Pin it to the edge with a rotation, as the command post markers already are.
 
-**Script-assigned markers** - A mission script cannot put a marker on an escort target or
-VIP. Add a Lua function that binds an entity to a marker slot; host only, since script
-callbacks never fire on clients.
+**Script-assigned markers** - `MapAddEntityMarker(..., true)` already puts a stock 3D
+marker on an entity and replicates it online, but with the shared objective icon and no
+distance. Add `player1.trackN.*` slots with the command post markers' events, filled by
+a Lua call that names an entity and a height; needs a design for slot ownership between
+scripts, and a timer or callback only fills them on the host.
+
+**Script HUD events** - A mission script cannot show, hide or feed a HUD element. Add
+`HudEventCreate`/`HudEventSend` for a reserved `lua.` namespace, created at the top of
+`ScriptInit`, before the `.hud` files load.
+
+**Alpha, scale and rotation on any element** - Only groups take `EventAlpha` (for one
+frame), `EventScale` and `EventRotation`. Extend all three to every element through the
+reader every class shares, with a persistent alpha.
+
+**Sub-pixel per element** - `[Features] HudSubPixel` is all or nothing and each player's
+own choice, so gliding markers always come with slightly softer still text.
+Add a `SubPixel(1)` property covering an element and everything inside it; the reader,
+a spare flag bit and the draw are in
+[pixel snapping](docs/RE/HUDSystem.md#pixel-snapping-built-2026-09-29).
+
+**Full-width elements** - An `AuthoredRatio` file is laid out at its own ratio, so a
+full-screen overlay in it covers only that width on a wider screen. Add
+`ScreenAnchor("Full")`, laying that element out across the real width.
+
+**HUD editor: preview other screen shapes** - Checking how an `AuthoredRatio` file looks
+at 4:3, 16:10 or 21:9 means changing resolution. Add a key that cycles those shapes and
+lays the file out as on that screen, inside a frame on the real one.
+
+**HUD editor guides** - The modtools HUD editor's only overlay is the safe-area frame its
+Update draws on a key. Add more toggles: a grid, the screen centre, and for an opted-in
+file its layout area, the third lines where pieces change edge, and each piece's edge or
+`ScreenAnchor`; possibly nudges that snap to the grid.
+
+**HUD editor comfort** - The editor's keys are mapped from a gamepad and listed nowhere,
+a value moves by how long its key is held, the panel shows pixels while the file gets
+fractions, and saves land in `GameData\Data\` to be copied back. Add a key help overlay,
+1-pixel nudges (Shift for 10), the value to be saved beside the pixels, and an INI folder
+to save into with a backup.
+
+**HUD editor: show hidden elements** - Elements that only show in a vehicle, as a hero or
+with a jetpack can only be edited in that state. Add a toggle that keeps the selected
+element, or its whole file, shown while editing.
+
+**HUD editor: find and undo** - The editor steps through every element in one flat list
+and has no undo. Add picking by name or by parent and child, and restore the last
+changes' old values on a key.
+
+**HUD editor: reference images** - A picture to line a HUD up against has to be hidden
+with `Alpha(0)` and shown by hand. Show the stock `EditOnly(1)` layer while the editor is
+open, laid out like the rest of the file.
+
+**HUD editor: mouse** - Everything is done with keys. Add click to select and drag to
+move, through the editor's own property path so saving is unchanged.
+
+**Reload a .hud in place** - Every change needs a munge and a restart. Research whether
+one file's elements can be torn down and loaded again from a fresh munge in game.
+
+**Colour gradients** - An element is drawn in one tint, so an icon or bar can only show a
+gradient baked into its texture. Add a `Gradient` property for bitmaps and bars that draws
+them through the engine's masked-bitmap mode with a gradient texture GameExt builds from
+the colours, kept on a bar's full length as it fills. Details in
+[colour gradients](docs/RE/HUDSystem.md#colour-gradients-researched-2026-09-30).
+
+**Segmented bars: ammo pips and colour steps** - A `BarSegmented` always lays out all of its
+`NumSegments`, so it cannot show one pip per round across weapons. Add `EventNumSegments`,
+showing that many of them laid out again, and publish `player1.weaponN.roundsPerClip`; a
+transform between can cap the count. Also colour each segment along the bar from
+`SegmentColor` rows, as `NumberColor` does by value.
+
+**Repeated HUD blocks** - A `.hud` must write out a command post slot or marker, and its
+transforms, once per slot: `EventNameFilter` only renumbers by camera, once on PC. Add a
+`Repeat` block that re-reads its contents N times with the filter set to each index, as
+`ViewPort` does per camera.
+
+**Holographic look** - A `.hud` can already glow: `BlendMode = Additive` on bitmap and vector
+layers, and for a `Model3D` an additive material in its `.msh`
+([docs/RE/HUDBlendMode.md](docs/RE/HUDBlendMode.md)). But nothing in a `.hud` moves over time,
+so a hologram cannot shimmer, pulse or flicker. Add a time-driven transform
+(`TransformNumberWave`: a sine pulse, a flicker, a small random jitter) to drive `Alpha`,
+`Position` or `Color`, with VisualHUD support. Also check whether text honours `Additive`
+(`RedGlyphCacheElement`'s render was never traced), and whether a bitmap can take a scrolling
+texture offset for scanlines. A glow worked out live from any element, a bloom pass over the
+HUD alone, belongs to Shader Patch's renderer, not GameExt.
 
 ## Sound
 

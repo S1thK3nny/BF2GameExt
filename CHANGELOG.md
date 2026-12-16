@@ -7,6 +7,109 @@ release only adds, and a patch release only fixes.
 Scripts can check the running version through `GameExt.version` or
 `GameExt.TestVersion`.
 
+## Unreleased
+
+### Added
+
+- **HUD text that follows the screen** - `AuthoredHeight(N)` in a `.hud` file's `FileInfo`
+  names the screen height its text was sized for; every `Text` and `MultilineText`
+  element of the file is laid out as on a screen `N` high and drawn at the screen's height
+  over `N`, at any resolution and Shader Patch UI scale. The HUD editor saves the line.
+- **HUD sizes in units** - Sizes the stock HUD fixed in pixels take `Position`'s units:
+  `BorderSize(w, h, unit)` on a `BorderedBox` (its border's drawn size; `Border` stays the
+  texture's texels), and on an `ObjectiveList` `Margin(x, y, unit)`, `Spacing(v, unit)`,
+  `TextFont` and `TextScale`. A `VehicleSeating`'s `Position` honours its unit. In an
+  `AuthoredHeight` file the objectives and a `VehicleSeating`'s names follow the file's
+  text. The HUD editor saves the lines. See [HUD](docs/user/HUD.md#sizes-the-stock-hud-fixed-in-pixels).
+- **Weapon reticule textures** - `player1.weapon1.reticuleTexture` and
+  `player1.weapon2.reticuleTexture` (with `Disable` twins) carry each weapon ODF's
+  `ReticuleTexture`, from the same weapon as the icon events.
+- **Command post markers** - Each command post strip slot also floats a marker over its
+  post: `player1.commandPostN.position` (pinned to the screen's edge off screen),
+  `.onScreen`/`.offScreen`, `.direction` for an edge arrow, and `.distance` in metres.
+  Works on multiplayer clients; inert unless a `.hud` binds it.
+  See [HUD authoring](docs/user/HUD.md#markers-in-the-world).
+- **TrueWidescreen HUD files** - A `.hud` file with `AuthoredRatio(width, height)` in
+  its `FileInfo`, the screen shape it was written for, is laid out as on a screen of
+  that shape and the real height and drawn one to one, instead of the stock stretch:
+  no squeezed band at the top and bottom, no bitmaps a fifth too tall at 16:9, no
+  flattened text, and the same look on every screen shape. On its own shape it draws
+  exactly as written. On others each top-level piece keeps to its nearest screen edge
+  (by which third of the layout it sits in), out on a wider screen and in on a narrower
+  one; a top-level group at (0, 0) is a plain container whose children do so instead,
+  and `Target` elements stay put. A piece can name its edge instead with
+  `ScreenAnchor("Left" | "Center" | "Right")`, or a share from 0 to 1 of the width the
+  screen gains or loses, wherever it sits. `TrueWidescreen(1)` is `AuthoredRatio(4, 3)`,
+  left to the stock layout on screens no wider than 4:3. Reticules, lock-ons, the
+  floating target bar and command post markers land exactly on their points, and
+  `ReticleCorrection` is not applied to those reticules. Only that file changes: stock
+  and other modded files draw as before. No INI setting; split screen keeps the stock
+  layout. The modtools HUD editor saves such a file in its own numbers, whatever screen
+  it runs on, `Segment` and `VehicleSeating` templates included, and keeps the
+  `FileInfo` and `ScreenAnchor` lines; a piece moved in it is placed again at once, as
+  the next load will place it. See [HUD authoring](docs/user/HUD.md#truewidescreen).
+- **HUD editor support** - The modtools HUD editor saves GameExt's `.hud` lines.
+  `TransformNumberMath`, `TransformNumberLerp` and `TransformNumberCompare` blocks come
+  back with every line the transform accepted, in the order read; before, the editor
+  dropped them at the top of a file and inside a `ViewPort` wrote stock transform lines
+  that switched them off on the next load. A `FillFrom` bar keeps its `FillFrom` line,
+  and the editor shows, changes and saves its size, texture coordinates and fade times
+  as the file has them; a change draws straight away. GameExt's own properties are in
+  the editor's property list too: `FillFrom` on every bar, and `ScreenAnchor` on the
+  pieces of an opted-in file, each changing the HUD as you step through it.
+- **Sub-pixel HUD** - `[Features] HudSubPixel`, on by default, draws every HUD and menu
+  element at its exact position instead of the nearest whole pixel, so floating
+  markers, target bars and anything else that moves glide instead of stepping a pixel
+  at a time. The command post markers and floating target bar send exact positions
+  while it is on. An element that comes to rest between two pixels looks slightly
+  softer; `HudSubPixel=0` keeps the stock rounding. See
+  [Configuration](docs/user/CONFIGURATION.md).
+- **Team icons in every mode** - `[Features] HudTeamTextureAlways`, on by default,
+  sends `player1.team1.texture` and `player1.team2.texture` in every mode but Space
+  Assault. The game sent them only in 1-flag and 2-flag CTF, so the icon under each
+  side's score never showed in conquest or hunt. The icon is the mission's
+  `SetTeamIcon` choice; with the stock scripts the stock HUD now shows a trooper
+  under each reinforcement count. `HudTeamTextureAlways=0` keeps the stock
+  behaviour. See [HUD authoring](docs/user/HUD.md#team-icons).
+- **Unit and weapon state events** - HUD Floats that are 1 while the local player is
+  in a state and 0 otherwise: `player1.unit.state.sprint`, `.jump`, `.fall`, `.roll`,
+  `.jet`, `.hover` and `.tumble`, plus `.land` for one update on touching down; and
+  for each weapon slot `player1.weaponN.state.firing`, `.charging`, `.reloading`,
+  `.overheated`, `.blocking` for melee weapons, and `.shot` for one update per shot.
+  The unit's are for soldiers on foot. Work on multiplayer clients; inert unless a
+  `.hud` binds them. See [HUD authoring](docs/user/HUD.md#unit-and-weapon-states).
+- **`TransformNumberCompare`** - A HUD transform that compares two events or
+  constants (`Greater`, `Less`, `Equal` and their variants) and sends 1 or 0, plus
+  optional Bool events as the result turns on and off for `EventEnable` and
+  `EventDisable`, with `Hysteresis` against flicker. For warnings such as low ammo
+  or low health. Inert unless a `.hud` declares one.
+  See [HUD authoring](docs/user/HUD.md#transformnumbercompare).
+- **`TransformNumberLerp`** - A HUD transform that slides its output between two ends,
+  each a constant or an event, as its input goes from 0 to 1 (or across an
+  `InputRange` of numbers or events), taking `RiseTime`
+  seconds on the way up and `FallTime` on the way down. A state event fed through one
+  can fade an element, such as the reticule while sprinting, or flash one on a landing
+  or a shot, with `OutputIsAlpha(1)` for a group's `EventAlpha`. Inert unless a `.hud`
+  declares one.
+  See [HUD authoring](docs/user/HUD.md#transformnumberlerp).
+- **`OutputIsAlpha(1)` for `TransformNumberMath`** - Sends the result every update,
+  which a group's `EventAlpha` needs to hold.
+  See [HUD authoring](docs/user/HUD.md#transformnumbermath).
+- **`player1.weaponN.target.distance`** - The current target's distance in metres, for
+  the floating target bar. Inert unless a `.hud` binds it.
+  See [HUD authoring](docs/user/HUD.md#floating-target-bars).
+
+### Fixed
+
+- A `ProceduralBarBitmap`'s glow was drawn at its `BitmapRect`'s numbers as pixels,
+  whatever the rect's unit; it now follows the unit, as the bar does. The stock hero bar's
+  pulse is still under a pixel high.
+- A floating target bar no longer stays hidden on a unit you have the crosshair on
+  while part of it is behind cover. BF2 keeps a target only while one point on it is in
+  clear view; when it has none, the bar now takes the unit under the crosshair, out to
+  the weapon's range, if BF2 would target it at all. Only the HUD sees this: aim assist,
+  lock-on and firing are unchanged.
+
 ## 1.1.0
 
 ### Added

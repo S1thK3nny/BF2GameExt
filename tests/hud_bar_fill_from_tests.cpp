@@ -121,6 +121,40 @@ int main()
       assert(near(lower.uv.v0, upper.uv.v1));
    }
 
+   // The stock fill's two flags, as a bar edited in the HUD editor is cropped
+   // again: ScaleSize moves the edge, ScaleTexture crops U, each on its own.
+   for (const TexCoords& uv : uvs) {
+      const Bar full = anchor_right(r, uv);
+      const Bar both = fill(full, 0.25f, true, true);
+      const Bar edge = fill(full, 0.25f, false, true);
+      const Bar crop = fill(full, 0.25f, true, false);
+      const Bar none = fill(full, 0.25f, false, false);
+      assert(near(both.rect.right, fill(full, 0.25f).rect.right) && near(both.uv.u1, fill(full, 0.25f).uv.u1));
+      assert(near(edge.rect.right, both.rect.right) && edge.uv.u1 == full.uv.u1);
+      assert(crop.rect.right == full.rect.right && near(crop.uv.u1, both.uv.u1));
+      assert(none.rect.right == full.rect.right && none.uv.u1 == full.uv.u1);
+      assert(edge.width == full.width && crop.spanU == full.spanU);
+   }
+
+   // The HUD editor switching a stock bar to another FillFrom: the bar as its
+   // setup left it comes back from what it draws at any value, with either
+   // flag, and fills to the same drawing again.
+   for (const Rect& rect : rects)
+      for (const TexCoords& uv : uvs)
+         for (int flags = 0; flags < 4; ++flags)
+            for (int step = 0; step <= 10; ++step) {
+               const bool crop = (flags & 1) != 0, edge = (flags & 2) != 0;
+               const Bar set = stock(rect, uv);
+               const Bar drawn = fill(set, step / 10.0f, crop, edge);
+               const Bar back = unfilled(drawn);
+               assert(back.rect.left == rect.left && back.rect.top == rect.top && near(back.rect.right, rect.right) &&
+                      back.rect.bottom == rect.bottom);
+               assert(back.uv.u0 == uv.u0 && back.uv.v0 == uv.v0 && near(back.uv.u1, uv.u1) && back.uv.v1 == uv.v1);
+               assert(back.width == set.width && back.spanU == set.spanU);
+               const Bar again = fill(back, step / 10.0f, crop, edge);
+               assert(near(again.rect.right, drawn.rect.right) && near(again.uv.u1, drawn.uv.u1));
+            }
+
    std::puts("Bar FillFrom tests passed (right anchor, bottom and top, texture alignment, complementary "
-             "pairs, U offsets and flips).");
+             "pairs, U offsets and flips, the fill's two flags, a stock bar unfilled for the editor).");
 }

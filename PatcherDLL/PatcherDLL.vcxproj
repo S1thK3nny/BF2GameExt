@@ -240,6 +240,19 @@
     <ClInclude Include="src\shell\dlc_mission_init_fix.hpp" />
     <ClInclude Include="src\shell\map_queue_fix.hpp" />
     <ClInclude Include="src\shell\pause_freecam_fix.hpp" />
+    <ClInclude Include="src\render\hud_sub_pixel.hpp" />
+    <ClInclude Include="src\render\hud_true_widescreen.hpp" />
+    <ClInclude Include="src\render\hud_true_widescreen_core.hpp" />
+    <ClInclude Include="src\render\hud_relative_units.hpp" />
+    <ClInclude Include="src\render\hud_relative_units_core.hpp" />
+    <ClInclude Include="src\render\hud_editor_properties.hpp" />
+    <ClInclude Include="src\render\hud_team_texture.hpp" />
+    <ClInclude Include="src\render\hud_world_markers_core.hpp" />
+    <ClInclude Include="src\game\Battlefront2\Source\CameraManager.h" />
+    <ClInclude Include="src\game\Battlefront2\Source\RedCamera.h" />
+    <ClInclude Include="src\game\Battlefront2\Source\CollisionObject.h" />
+    <ClInclude Include="src\game\Battlefront2\Source\EntitySoldier.h" />
+    <ClInclude Include="src\game\Battlefront2\Source\GameObjectClass.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\core\pch.cpp">
@@ -368,6 +381,11 @@
     <ClCompile Include="src\shell\dlc_mission_init_fix.cpp" />
     <ClCompile Include="src\shell\map_queue_fix.cpp" />
     <ClCompile Include="src\shell\pause_freecam_fix.cpp" />
+    <ClCompile Include="src\render\hud_sub_pixel.cpp" />
+    <ClCompile Include="src\render\hud_true_widescreen.cpp" />
+    <ClCompile Include="src\render\hud_relative_units.cpp" />
+    <ClCompile Include="src\render\hud_editor_properties.cpp" />
+    <ClCompile Include="src\render\hud_team_texture.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="Resource.rc" />

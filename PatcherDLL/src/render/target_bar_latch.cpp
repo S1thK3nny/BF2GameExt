@@ -5,18 +5,28 @@
 #include "hud_class_icons.hpp"
 #include "hud_command_posts.hpp"
 #include "hud_bar_fill_from.hpp"
+#include "hud_relative_units.hpp"
+#include "hud_editor_properties.hpp"
+#include "hud_sub_pixel.hpp"
 #include "target_bar_geometry.hpp"
 #include "target_bar_fade.hpp"
 #include "hud_horizon_math.hpp"
+#include "hud_world_markers_core.hpp"
 #include "core/game_addrs.hpp"
 #include "core/game_build.hpp"
 #include "core/resolve.hpp"
 #include "util/install_log.hpp"
 #include "core/pbl_hash.hpp"
 #include "game/Battlefront2/Source/Character.h"
+#include "game/Battlefront2/Source/CollisionObject.h"
+#include "game/Battlefront2/Source/EntitySoldier.h"
+#include "game/Battlefront2/Source/GameObjectClass.h"
+#include "game/Battlefront2/Source/Weapon.h"
+#include "weapon/barrel_fire_origin.hpp"
 
 #include <detours.h>
 
+#include <cfloat>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -78,6 +88,35 @@
 // GetGameObject (+0x20), Steam 0x0061B863, GOG 0x0061C8D3. Modtools reads the
 // same chain at 0x004CE784 to swap a rider for its vehicle.
 //
+// THE UNIT UNDER THE CROSSHAIR
+//
+// PlayerController::Update (modtools 0x0059B460, Steam 0x0061A2B0, GOG 0x0061B320)
+// keeps or takes a target only if CollisionManager::RayTest, from mAimStart to one
+// point on it pulled back by its radius, clears statics and terrain (mask 0x90).
+// When neither handle holds a target, aimed_unit asks the crosshair instead: one
+// CollisionManager::RayHit (engine_ray_hit, weapon/barrel_fire_origin.cpp) along
+// the line barrel_fire_origin aims shots on, out to WeaponClass::mExtremeRange,
+// the distance the engine searches. The first thing hit decides, and its
+// GameObject must pass the engine's own candidate tests, read on every build:
+//
+//                                 modtools     Steam        GOG
+//   Weapon::mClass +0x64          0059C230     0061AF34     0061BFA4
+//   WeaponClass::mExtremeRange    0059C38F     0061B087     0061C0F7     +0xF0
+//   mAimStart +0x148              0059C32C     0061B03D     0061C0AD
+//   mEyeDir +0xE8                 0059C34A     0061B055     0061C0C5
+//   GameObject::mIsTargetable     0059C800     0061B63F     0061C6AF     +0x238 bit 0
+//   IsVisibleToMe(viewer)         0059C816     0061B654     0061C6C4     vptr +0x94
+//
+// IsNotTargetableByPlayer and the cloak are build-split: GameObjectClass.h and
+// EntitySoldier.h. IsVisibleToMe is thiscall with one argument, bool in AL, RET 4:
+// GameObject's own is MOV AL,1 / RET 4 (modtools 0x0055F830, Steam 0x00535A50, GOG
+// 0x005367C0) and only EntityTrap overrides it. The ray's exclude list holds
+// GameObject pointers: RayCallback compares each with what the hit's
+// CollisionObject vptr +0x38 (GetGameObject) returns (modtools 0x00429E00, Steam
+// and GOG 0x0045F070, byte-identical), the call that also names the hit. Terrain,
+// props, doors and other plain geometry answer null. A rider of the player's own
+// vehicle, which the engine skips, joins the exclude list and the ray goes again.
+//
 // EventClass::Create never checks for an existing name: a second Create with the
 // same name makes an orphan no element can ever bind to, because FindByHashID
 // returns the first match.  Always find first.
@@ -98,12 +137,18 @@ static constexpr int kVt_GetWeaponIndex = 0x3C;  // Controllable primary vptr
 static constexpr int kVt_GetWeapon      = 0x40;
 static constexpr int kVt_GetSmoothedMtx = 0x110;
 static constexpr int kVt_GetControllable = 0x6C;  // GameObject primary vptr
+static constexpr int kVt_IsVisibleToMe  = 0x94;   // GameObject primary vptr, (viewer)
 static constexpr int kCtrl_Character    = 0xCC;   // Controllable::mCharacter
+static constexpr int kCtrl_EyePoint     = 0xDC;   // Controllable::mEyePoint
+static constexpr int kCtrl_EyeDir       = 0xE8;   // Controllable::mEyeDir
+static constexpr int kCtrl_AimStart     = 0x148;  // Controllable::mTargetInfo.mAimStart
+static constexpr int kGO_Class          = 0x08;   // GameObjectClass*
 static constexpr int kGO_Active         = 0xDC;   // byte
 static constexpr int kGO_MatrixTrans    = 0x120;  // mMatrix (+0xF0) .trans
 static constexpr int kGO_Model          = 0x130;  // GameModel*
 static constexpr int kGO_Flags          = 0x1FC;  // bit 3 = alive
 static constexpr int kGO_HandleId       = 0x204;
+static constexpr int kGO_Targetable     = 0x238;  // bit 0 = mIsTargetable
 static constexpr int kGO_CollisionCentre = 0x18; // live TreeGrid centre mirror
 static constexpr int kGO_CollisionBounds = 0x60; // world AABB: min/max XYZ
 // GameModel primary RedModel +0x20. Its bounds offset differs by build.
@@ -111,6 +156,8 @@ static constexpr int kGO_CollisionBounds = 0x60; // world AABB: min/max XYZ
 static constexpr uint32_t kSoldierRtti = 0x5E8739F4;
 
 static constexpr int kGO_CurHealth      = 0x144;
+
+static constexpr int kWC_ExtremeRange   = 0xF0;   // WeaponClass::mExtremeRange
 
 static constexpr int kPD_WeaponStride   = 0x28;   // sizeof(WeaponData)
 static constexpr int kWD_TargetObject   = 0x14;
@@ -123,12 +170,17 @@ static constexpr int kCam_TanHalfFovH   = 0x148;
 
 static constexpr int kEC_HandlerList    = 0x08;   // self-linked when nobody listens
 
-static constexpr int kTypeVector3       = 9;      // HUD::EventClass::Type
+static constexpr int kTypeFloat         = 4;      // HUD::EventClass::Type
+static constexpr int kTypeVector3       = 9;
 static constexpr int kChannels          = 2;
 
 // ---- Tuning ------------------------------------------------------------------
 static constexpr float kMaxTickSecs = 0.25f;  // a pause must not run the hold out
 static constexpr double kPairDwellSecs = 0.3; // rider/vehicle: picked this long to switch
+// The crosshair ray meets what the engine's search can pick (COLL_SOFT, COLL_RIGID,
+// COLL_STATIC, COLL_ATTACHED) and stops at COLL_TERRAIN. Items and water are left out.
+static constexpr int kAimRayMask = 0x02 | 0x08 | 0x10 | 0x20 | 0x80;
+static constexpr int kAimRayExcludes = 4;     // the player, its soldier, riders of its vehicle
 
 // ---- Engine entry points -----------------------------------------------------
 using fn_event_send_t    = void(__fastcall*)(void* ecx, void* edx);
@@ -142,6 +194,7 @@ using fn_get_weapon_t    = uint8_t*(__thiscall*)(void* self, int index);
 using fn_smoothed_t      = const float*(__thiscall*)(void* self);
 using fn_rtti_t          = bool(__thiscall*)(void* self, uint32_t hash);
 using fn_controllable_t  = uint8_t*(__thiscall*)(void* self);
+using fn_visible_t       = bool(__thiscall*)(void* self, void* viewer);
 
 using fn_open_t          = void(__cdecl*)();
 using fn_update_float_t  = void(__cdecl*)(float dt);
@@ -174,6 +227,9 @@ using target_bar_selection::same;
 static_assert(sizeof(Handle) == 8, "PblHandle layout requires a 32-bit build");
 
 static void*  s_evtPosition[kChannels];   // EventClass*, recreated every mission
+static void*  s_evtDistance[kChannels];   // likewise; independent of the latch
+static uint32_t s_distanceBits[kChannels];
+static bool   s_distanceSent[kChannels];
 static target_bar_fade::Position s_position[kChannels]; // persists through death fade
 static Handle s_lastFocus[kChannels];     // keeps position alive through a fade
 
@@ -190,10 +246,12 @@ static uint8_t* s_controlled = nullptr;
 static Handle s_owner = {};
 static target_bar_selection::Retention s_retained[kChannels];
 static target_bar_selection::Pair s_pair[kChannels];
-// The engine's pick, sampled BEFORE any lending (weapon then reticle), after the
-// rider pair has chosen which member of a vehicle/rider pair to show.
+// The engine's pick, sampled BEFORE any lending (weapon then reticle), or the unit
+// under the crosshair when the engine picked nothing; after the rider pair has
+// chosen which member of a vehicle/rider pair to show.
 static Handle s_natural[kChannels];
-static bool   s_pairLent[kChannels];      // this tick shows a pair member over the pick
+static bool   s_pickLent[kChannels];      // this tick lends the pick shown: over the
+                                          // engine's, or into its empty slot
 static double s_now      = 0.0;           // seconds, advanced only by HUD ticks
 static bool   s_announced = false;
 
@@ -303,6 +361,68 @@ static bool retainable(const Handle& target)
    return std::isfinite(health) && health > 0;
 }
 
+// Would PlayerController::Update's search take this object, its cone and its one
+// ray aside? Its tests in its order, with two differences: the bars' own rule
+// (alive, with health) stands in for its alive test, and a cloaked soldier is
+// refused whatever its team. The engine refuses only an enemy, but telling one
+// apart takes GameObject::GetAffiliationToMe, and its own pick still shows a
+// cloaked friend.
+static bool aim_candidate(uint8_t* obj, uint8_t* viewer)
+{
+   const Handle h = { obj, *(const uint32_t*)(obj + kGO_HandleId) };
+   if (!retainable(h) || (obj[kGO_Targetable] & 1) == 0) return false;
+   void** vt = *(void***)obj;
+   if (!((fn_visible_t)vt[kVt_IsVisibleToMe / 4])(obj, viewer)) return false;
+   const uint8_t* cls = *(const uint8_t* const*)(obj + kGO_Class);
+   if (!cls || (layout::GameObjectClass::mTargetFlags(cls) &
+                layout::GameObjectClass::kNotTargetableByPlayer) != 0) return false;
+   return !((fn_rtti_t)vt[0])(obj, kSoldierRtti) ||
+          layout::EntitySoldier::m_uiInvisibilityAlpha(obj) == 0;
+}
+
+// The unit under the crosshair, for a weapon the engine gave no target: the first
+// thing on the crosshair line out to the weapon's ExtremeRange, if the engine's
+// search would take it. See the notes at the top of this file.
+static Handle aimed_unit(uint8_t* chr, uint8_t* controlled, uint8_t* localObj, uint8_t* weapon)
+{
+   const uint8_t* cls = *(const uint8_t* const*)(weapon + layout::Weapon::kClass);
+   if (!cls) return {};
+   const float range = *(const float*)(cls + kWC_ExtremeRange);
+   if (!(range > 0.0f) || !std::isfinite(range)) return {};
+
+   // Which line the crosshair is on, as barrel_fire_origin measures it: unzoomed
+   // first person moves mAimStart off the eye line by the stance offset, 0.15 to
+   // 0.25 deep along it; everything else leaves mAimStart on the line.
+   const float* E   = (const float*)(controlled + kCtrl_EyeDir);
+   const float* eye = (const float*)(controlled + kCtrl_EyePoint);
+   const float* aim = (const float*)(controlled + kCtrl_AimStart);
+   const float along = (aim[0] - eye[0]) * E[0] + (aim[1] - eye[1]) * E[1] + (aim[2] - eye[2]) * E[2];
+   const float* from = along > 0.05f && along < 0.40f ? eye : aim;
+   const float len = std::sqrt(E[0] * E[0] + E[1] * E[1] + E[2] * E[2]);
+   if (!(len > 0.5f) || !std::isfinite(len) || !hud_world_markers::finite3(from)) return {};
+   const float start[3] = { from[0], from[1], from[2] };
+   const float dir[3] = { E[0] / len, E[1] / len, E[2] / len };
+
+   void* exclude[kAimRayExcludes] = { localObj };
+   int excluded = 1;
+   uint8_t* unit = *(uint8_t**)(chr + layout::Character::kUnit);
+   void* soldier = unit ? vcall_object(unit + kCtrl_Trackable) : nullptr;
+   if (soldier && soldier != localObj) exclude[excluded++] = soldier;
+   for (;;) {
+      void* hit = nullptr;
+      engine_ray_hit(start, dir, range, &hit, exclude, excluded, kAimRayMask);
+      if (!hit) return {};
+      void** vt = *(void***)hit;
+      uint8_t* obj = (uint8_t*)((fn_get_object_t)vt[layout::CollisionObject::kVt_GetGameObject / 4])(hit);
+      if (!obj) return {};   // terrain or plain geometry in the way
+      const Handle h = { obj, *(const uint32_t*)(obj + kGO_HandleId) };
+      // The engine never picks a rider of the player's own vehicle: look past it.
+      if (display_group(h) != localObj) return aim_candidate(obj, localObj) ? h : Handle{};
+      if (excluded == kAimRayExcludes) return {};
+      exclude[excluded++] = obj;
+   }
+}
+
 static const uint8_t* hud_camera()
 {
    const uintptr_t mgr = s_cameraMgr ? *s_cameraMgr : 0;
@@ -399,8 +519,8 @@ static bool project_world_anchor(const target_bar_geometry::Box& world, float ou
    if (!project_anchor(world, (const float*)(cam + kCam_Matrix),
                         *(const float*)(cam + kCam_TanHalfFovW),
                         *(const float*)(cam + kCam_TanHalfFovH), out)) return false;
-   return pin ? pin_to_screen(out, *s_screenWidth, *s_screenHeight, kScreenInsets)
-              : snap_to_screen(out, *s_screenWidth, *s_screenHeight);
+   return pin ? pin_to_screen(out, *s_screenWidth, *s_screenHeight, kScreenInsets, !g_hudSubPixel)
+              : snap_to_screen(out, *s_screenWidth, *s_screenHeight, !g_hudSubPixel);
 }
 
 // Pinned while the engine picks the target, so a big vehicle up close whose top
@@ -413,6 +533,61 @@ static bool project_aimed(const target_bar_geometry::Box& world, float out[3])
 static bool project_free(const target_bar_geometry::Box& world, float out[3])
 {
    return project_world_anchor(world, out, false);
+}
+
+// The point distances run from: what the player controls, as the stock lock-on
+// distance measures it (GameEvents::UpdateLockOn, modtools 0x006B2720), else the
+// camera while dead or spectating.
+static bool local_origin(float out[3])
+{
+   uint8_t* chr = (uint8_t*)s_localPlayer(0);
+   uint8_t* controlled = nullptr;
+   if (chr) {
+      controlled = *(uint8_t**)(chr + layout::Character::kRemote);
+      if (!controlled) controlled = *(uint8_t**)(chr + layout::Character::kVehicle);
+      if (!controlled) controlled = *(uint8_t**)(chr + layout::Character::kUnit);
+   }
+   const uint8_t* obj = controlled ? (const uint8_t*)vcall_object(controlled + kCtrl_Trackable) : nullptr;
+   const float* p = nullptr;
+   if (obj && is_alive(obj)) p = (const float*)(obj + kGO_MatrixTrans);
+   else if (const uint8_t* cam = hud_camera()) p = (const float*)(cam + kCam_Matrix) + 12;
+   if (!p) return false;
+   std::memcpy(out, p, 3 * sizeof(float));
+   return hud_world_markers::finite3(out);
+}
+
+// player1.weaponN.target.distance: from what the player controls to the target
+// the HUD shows, in metres, after the engine's update and so after any lend.
+// FLT_MAX with no target, which a Text with InfiniteDashes prints as "--".
+static void publish_distances()
+{
+   if (!s_playerData || !s_eventList || *s_eventList == (uintptr_t)s_eventList) {
+      s_evtDistance[0] = s_evtDistance[1] = nullptr;
+      s_distanceSent[0] = s_distanceSent[1] = false;
+      return;
+   }
+   if (!has_listener(s_evtDistance[0]) && !has_listener(s_evtDistance[1])) {
+      s_distanceSent[0] = s_distanceSent[1] = false;
+      return;
+   }
+   float origin[3];
+   const bool haveOrigin = local_origin(origin);
+   for (int ch = 0; ch < kChannels; ++ch) {
+      if (!has_listener(s_evtDistance[ch])) { s_distanceSent[ch] = false; continue; }
+      const uint8_t* wd = s_playerData + ch * kPD_WeaponStride;
+      const Handle shown = { *(uint8_t* const*)(wd + kWD_TargetObject),
+                             *(const uint32_t*)(wd + kWD_TargetHandleId) };
+      float d = FLT_MAX;
+      if (haveOrigin && handle_ok(shown))
+         d = (float)hud_world_markers::distance(origin, (const float*)(shown.obj + kGO_MatrixTrans));
+      uint32_t bits;
+      std::memcpy(&bits, &d, sizeof(bits));
+      if (s_distanceSent[ch] && s_distanceBits[ch] == bits) continue;
+      s_distanceSent[ch] = true;
+      s_distanceBits[ch] = bits;
+      struct { void* mClass; uint32_t mData; } ev = { s_evtDistance[ch], bits };
+      s_eventSend(&ev, nullptr);
+   }
 }
 
 static void send_position(int ch)
@@ -436,7 +611,7 @@ static void clear_all_objects()
       s_retained[ch].reset();
       s_pair[ch].reset();
       s_natural[ch] = {};
-      s_pairLent[ch] = false;
+      s_pickLent[ch] = false;
       s_weapon[ch] = nullptr;
       s_lastFocus[ch] = {};
       s_position[ch].reset();
@@ -480,7 +655,7 @@ static void advance_clock()
 static void tick_before()
 {
    __try {
-      for (int ch = 0; ch < kChannels; ++ch) { s_natural[ch] = {}; s_pairLent[ch] = false; }
+      for (int ch = 0; ch < kChannels; ++ch) { s_natural[ch] = {}; s_pickLent[ch] = false; }
       if (!s_eventList) { clear_all_objects(); return; }
 
       if (*s_eventList == (uintptr_t)s_eventList) {
@@ -494,7 +669,8 @@ static void tick_before()
       }
       if (!s_announced) {
          s_announced = true;
-         install_log("[TargetBarLatch] selection retention active, hold %.2fs; fade is HUD-authored",
+         install_log("[TargetBarLatch] selection retention active, hold %.2fs; fade is HUD-authored; "
+                     "with no target picked, the unit under the crosshair counts",
                      (double)g_targetBarLatchSeconds);
       }
       advance_clock();
@@ -527,10 +703,19 @@ static void tick_before()
 
          uint8_t* weapon = nullptr;
          uint32_t* source = nullptr;
-         const Handle pick = natural_target(controlled, ch, weapon, source);
+         Handle pick = natural_target(controlled, ch, weapon, source);
          if (weapon != s_weapon[ch]) { s_retained[ch].reset(); s_pair[ch].reset(); }
          s_weapon[ch] = weapon;
          if (!weapon) { s_retained[ch].reset(); s_pair[ch].reset(); continue; }
+
+         // The engine picked nothing: the unit under the crosshair stands in for
+         // its pick, lent into the empty reticle slot.
+         uint32_t* reticule = (uint32_t*)(controlled + kCtrl_ReticuleTgt + ch * 8);
+         const bool enginePick = pick.obj != nullptr;
+         if (!enginePick) {
+            pick = aimed_unit(chr, controlled, localObj, weapon);
+            source = reticule;
+         }
 
          // A vehicle and its exposed rider trade the engine's pick back and
          // forth: keep showing the member picked first until the other holds.
@@ -542,10 +727,11 @@ static void tick_before()
 
          const Handle held = s_retained[ch].loan(
             s_natural[ch], retainable(s_retained[ch].target), s_now);
-         if (pick.obj && !same(s_natural[ch], pick)) {
-            // Over the engine's pick, in the handle it was read from.
+         if (pick.obj && (!enginePick || !same(s_natural[ch], pick))) {
+            // Over the engine's pick, in the handle it was read from; or the
+            // crosshair's unit, into the empty reticle slot.
             lend(ch, source, s_natural[ch]);
-            s_pairLent[ch] = true;
+            s_pickLent[ch] = true;
             continue;
          }
          if (!held.obj) {
@@ -554,7 +740,6 @@ static void tick_before()
          }
          // Retention does not re-run acquisition LOS/frustum/range gates.
          // Native selection wins; only temporarily fill an empty reticle slot.
-         uint32_t* reticule = (uint32_t*)(controlled + kCtrl_ReticuleTgt + ch * 8);
          Handle slot;
          std::memcpy(&slot, reticule, sizeof(slot));
          if (!handle_ok(slot)) lend(ch, reticule, held);
@@ -569,6 +754,12 @@ static void tick_before()
 static void tick_after()
 {
    restore_lends();   // first, and outside the guard: nothing below may skip it
+
+   __try {
+      publish_distances();
+   } __except (EXCEPTION_EXECUTE_HANDLER) {
+      s_distanceSent[0] = s_distanceSent[1] = false;
+   }
 
    __try {
       if (!s_playerData || !s_localChr) return;
@@ -592,9 +783,9 @@ static void tick_after()
          // cannot refresh retention, and rejected/dead/stale targets clear it.
          const Handle accepted = retainable(shown) ? shown : Handle{};
          s_retained[ch].observe(s_natural[ch], accepted, s_now, g_targetBarLatchSeconds);
-         // The HUD refused the pair member shown over the pick: show the
-         // engine's own pick from the next tick instead of a blank bar.
-         if (s_pairLent[ch] && !same(accepted, s_natural[ch])) s_pair[ch].reset();
+         // The HUD refused the member lent: drop the pair, so the next tick
+         // shows the pick itself instead of a blank bar.
+         if (s_pickLent[ch] && !same(accepted, s_natural[ch])) s_pair[ch].reset();
 
          Handle focus = Handle{};
          bool sameTarget = true;
@@ -619,8 +810,8 @@ static void tick_after()
          // Never query dead-unit bounds: death changes the collision/model pose
          // and pulled the fading bar down into the corpse. Freeze the last live
          // world anchor, but reproject it with the current camera through the fade.
-         // Pinned on screen only while the engine picks this target; held or
-         // fading, the bar leaves the screen with it.
+         // Pinned on screen only while this target is picked, by the engine or
+         // under the crosshair; held or fading, the bar leaves the screen with it.
          const bool aimed = s_natural[ch].obj && same(s_natural[ch], focus);
          s_position[ch].update(sameTarget, alive, alive && boundsValid ? &world : nullptr,
                                aimed ? project_aimed : project_free);
@@ -669,11 +860,15 @@ static void __cdecl hooked_Open()
    hud_class_icons_open();
    hud_command_posts_open();
    hud_bar_fill_from_open();
+   hud_relative_units_open();
+   hud_editor_properties_open();   // after every item factory is made
 
    // A new mission.  Every GameObject pointer from the last one is dead memory.
    clear_all_objects();
    s_announced = false;
    s_evtPosition[0] = s_evtPosition[1] = nullptr;
+   s_evtDistance[0] = s_evtDistance[1] = nullptr;
+   s_distanceSent[0] = s_distanceSent[1] = false;
    s_evtHorizon = nullptr;
    reset_horizon();
    // Separate guards keep either event family usable if the other fails.
@@ -695,6 +890,18 @@ static void __cdecl hooked_Open()
       }
    } __except (EXCEPTION_EXECUTE_HANDLER) {
       s_evtPosition[0] = s_evtPosition[1] = nullptr;
+   }
+   __try {
+      for (int ch = 0; ch < kChannels; ++ch) {
+         char name[64];
+         _snprintf_s(name, sizeof(name), _TRUNCATE, "player1.weapon%d.target.distance", ch + 1);
+         void* cls = event_find(pbl_hash(name));
+         if (!cls) cls = s_create(kTypeFloat, "%s", name);
+         else if (*(const uint32_t*)((const uint8_t*)cls + 4) != (uint32_t)kTypeFloat) cls = nullptr;
+         s_evtDistance[ch] = cls;
+      }
+   } __except (EXCEPTION_EXECUTE_HANDLER) {
+      s_evtDistance[0] = s_evtDistance[1] = nullptr;
    }
 }
 
@@ -810,7 +1017,7 @@ void target_bar_latch_install(uintptr_t exe_base)
    s_installed = (DetourTransactionCommit() == NO_ERROR);
 
    install_log("[TargetBarLatch] %s (Open 0x%08X, Update 0x%08X %s, selection retention, "
-               "hold %.2fs). Inert until a .hud binds player1.weaponN.target.position",
+               "hold %.2fs). Inert until a .hud binds player1.weaponN.target.position or .distance",
                s_installed ? "installed" : "commit failed",
                (unsigned)g_addr->hud_game_events_open, (unsigned)g_addr->hud_game_events_update,
                modtools ? "cdecl(float)" : "void(void)",
